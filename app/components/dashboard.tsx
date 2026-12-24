@@ -2,13 +2,20 @@
 
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
+  createPaymentLinkAction,
+  type CreatePaymentLinkInput,
+  type NewPaymentStatus,
+  type PaymentLinkRecord,
+} from "@/app/actions/payments";
+import {
   formatCurrency,
-  initialAgencies,
-  initialPayments,
   type Agency,
   type Payment,
+  type PaymentCurrency,
   type Role,
 } from "@/lib/demo-data";
+import { calculateCommissionCents } from "@/lib/payments/money";
+import LogoutButton from "@/app/components/logout-button";
 
 type IconName =
   | "grid"
@@ -75,6 +82,70 @@ const roleLabels: Record<Role, string> = {
   owner: "Dueño de Agencia",
   employee: "Empleado de Agencia",
 };
+
+function paymentStatusLabel(status: PaymentLinkRecord["status"]): Payment["status"] {
+  switch (status) {
+    case "draft":
+      return "Borrador";
+    case "pending":
+      return "Pendiente";
+    case "paid":
+      return "Pagado";
+    case "expired":
+      return "Vencido";
+    case "cancelled":
+      return "Cancelado";
+    case "refunded":
+      return "Reembolsado";
+  }
+}
+
+function dashboardPayment(record: PaymentLinkRecord): Payment {
+  return {
+    id: record.id,
+    shortCode: record.short_code,
+    agencyId: record.agency_id,
+    tourist: record.customer_name,
+    reservation: record.reservation_code,
+    amount: Number(record.amount),
+    currency: record.currency,
+    status: paymentStatusLabel(record.status),
+    date: new Date(record.created_at).toLocaleString("es-DO", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }),
+    link: `/pay/${record.short_code}`,
+    whatsappMessage: record.whatsapp_message,
+    commissionAmount: Number(record.commission_amount),
+  };
+}
+
+function formatPaymentCurrency(amount: number, currency: PaymentCurrency = "USD") {
+  return new Intl.NumberFormat("es-DO", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+function formatCommissionRate(rate: number) {
+  return `${rate.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}%`;
+}
+
+function formatCurrencyTotals(
+  payments: Payment[],
+  getAmount: (payment: Payment) => number,
+): string {
+  const totals: Record<PaymentCurrency, number> = { USD: 0, DOP: 0 };
+  payments.forEach((payment) => {
+    totals[payment.currency ?? "USD"] += getAmount(payment);
+  });
+  const values = (Object.keys(totals) as PaymentCurrency[])
+    .filter((currency) => totals[currency] !== 0)
+    .map((currency) => formatPaymentCurrency(totals[currency], currency));
+  return values.length ? values.join(" · ") : formatPaymentCurrency(0, "USD");
+}
 
 function BrandMark({ color = "#0e9f83" }: { color?: string }) {
   return (
@@ -172,7 +243,17 @@ function Modal({
   );
 }
 
-export default function Dashboard() {
+export default function Dashboard({
+  profile,
+  initialAgencies,
+  initialPayments,
+  loadError,
+}: {
+  profile: { fullName: string | null; email: string | null };
+  initialAgencies: Agency[];
+  initialPayments: Payment[];
+  loadError: string | null;
+}) {
   const [role, setRole] = useState<Role>("admin");
   const [agencies, setAgencies] = useState(initialAgencies);
   const [payments, setPayments] = useState(initialPayments);
@@ -188,20 +269,70 @@ export default function Dashboard() {
   const [logoName, setLogoName] = useState("");
   const [employeeName, setEmployeeName] = useState("");
   const [employeeEmail, setEmployeeEmail] = useState("");
-  const [tourist, setTourist] = useState("");
-  const [reservation, setReservation] = useState("");
+  const [selectedAgencyId, setSelectedAgencyId] = useState(
+    initialAgencies[0]?.id ?? "",
+  );
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
+  const [description, setDescription] = useState("");
+  const [currency, setCurrency] = useState<PaymentCurrency>("USD");
   const [amount, setAmount] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [initialStatus, setInitialStatus] =
+    useState<NewPaymentStatus>("pending");
+  const [paymentPending, setPaymentPending] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
   const [activeSection, setActiveSection] = useState("Resumen");
 
   const filteredAgencies = useMemo(
     () => agencies.filter((agency) => agency.name.toLowerCase().includes(query.toLowerCase())),
     [agencies, query],
   );
+  const selectableAgencies = initialAgencies;
+  const selectedAgency = selectableAgencies.find(
+    (agency) => agency.id === selectedAgencyId,
+  );
   const totalVolume = agencies.reduce((total, agency) => total + agency.volume, 0);
   const totalCommission = agencies.reduce((total, agency) => total + agency.volume * agency.commission / 100, 0);
   const paidPayments = payments.filter((payment) => payment.status === "Pagado");
-  const paidVolume = paidPayments.reduce((total, payment) => total + payment.amount, 0);
-  const commission = (paidVolume * 1.5) / 100;
+  const pendingPayments = payments.filter((payment) => payment.status === "Pendiente");
+  const paidVolume = formatCurrencyTotals(paidPayments, (payment) => payment.amount);
+  const pendingVolume = formatCurrencyTotals(
+    pendingPayments,
+    (payment) => payment.amount,
+  );
+  const commission = formatCurrencyTotals(
+    paidPayments,
+    (payment) => payment.commissionAmount ?? 0,
+  );
+  const amountTextIsValid = /^\d+(?:\.\d{1,2})?$/.test(amount);
+  const previewAmountValue = amountTextIsValid ? Number(amount) : 0;
+  const previewAmountCandidate =
+    Number.isFinite(previewAmountValue) && previewAmountValue > 0
+      ? Math.round(previewAmountValue * 100)
+      : 0;
+  const previewAmountCents = Number.isSafeInteger(previewAmountCandidate)
+    ? previewAmountCandidate
+    : 0;
+  const calculatedPreviewCommissionCents = calculateCommissionCents(
+    previewAmountCents,
+    selectedAgency?.commission ?? 0,
+  );
+  const previewCommissionCents = calculatedPreviewCommissionCents ?? 0;
+  const previewNetCents = previewAmountCents - previewCommissionCents;
+  const previewValid =
+    Number.isSafeInteger(previewAmountCents) &&
+    previewAmountCents > 0 &&
+    calculatedPreviewCommissionCents !== null;
+  const administratorName =
+    profile.fullName?.trim() || profile.email || "Administrador Matriz";
+  const administratorInitials = administratorName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
 
   function showNotice(message: string) {
     setNotice(message);
@@ -253,34 +384,78 @@ export default function Dashboard() {
     setEmployeeEmail("");
   }
 
-  function createPayment(event: FormEvent<HTMLFormElement>) {
+  async function createPayment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const value = Number(amount);
-    if (!tourist.trim() || !reservation.trim() || !Number.isFinite(value) || value <= 0) {
-      showNotice("Revisa los datos: el monto debe ser mayor que cero");
+    setPaymentError("");
+    if (!selectableAgencies.length) {
+      setPaymentError(
+        "Primero debe existir una agencia activa en la tabla agencies.",
+      );
       return;
     }
-    const id = `IP-${String(Date.now()).slice(-5)}`;
-    const payment: Payment = {
-      id,
-      tourist: tourist.trim(),
-      reservation: reservation.trim(),
-      amount: value,
-      status: "Pendiente",
-      date: "Ahora",
-      link: `https://integratpay.com/p/${id}`,
+    if (!selectedAgencyId) {
+      setPaymentError("Selecciona una agencia activa.");
+      return;
+    }
+
+    let expiresAtIso: string | undefined;
+    if (expiresAt) {
+      const expiry = new Date(expiresAt);
+      if (Number.isNaN(expiry.getTime())) {
+        setPaymentError("La fecha de vencimiento no es válida.");
+        return;
+      }
+      expiresAtIso = expiry.toISOString();
+    }
+
+    const input: CreatePaymentLinkInput = {
+      agency_id: selectedAgencyId,
+      customer_name: customerName,
+      customer_phone: customerPhone || undefined,
+      customer_email: customerEmail || undefined,
+      description: description || undefined,
+      currency,
+      amount,
+      expires_at: expiresAtIso,
+      status: initialStatus,
     };
-    setPayments((current) => [payment, ...current]);
-    setTourist("");
-    setReservation("");
-    setAmount("");
-    showNotice("Link de cobro generado");
+
+    setPaymentPending(true);
+    try {
+      const result = await createPaymentLinkAction(input);
+      if (!result.ok) {
+        setPaymentError(result.error);
+        return;
+      }
+
+      const newPayment = dashboardPayment(result.data);
+      setPayments((current) => [newPayment, ...current].slice(0, 50));
+      setCustomerName("");
+      setCustomerPhone("");
+      setCustomerEmail("");
+      setDescription("");
+      setAmount("");
+      setExpiresAt("");
+      setInitialStatus("pending");
+      showNotice("Enlace de pago creado correctamente");
+    } catch (error) {
+      setPaymentError(
+        error instanceof Error
+          ? error.message
+          : "No se pudo completar la solicitud.",
+      );
+    } finally {
+      setPaymentPending(false);
+    }
   }
 
   async function copyWhatsApp(payment: Payment) {
-    const message = `Hola ${payment.tourist}, aquí tienes el link para completar el pago de tu reserva ${payment.reservation} por ${formatCurrency(payment.amount)}: ${payment.link}`;
+    if (!payment.whatsappMessage) {
+      showNotice("Este enlace no tiene un mensaje de WhatsApp guardado.");
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(message);
+      await navigator.clipboard.writeText(payment.whatsappMessage);
       showNotice("Mensaje copiado. Ya puedes pegarlo en WhatsApp");
     } catch {
       showNotice("No se pudo copiar. Revisa los permisos del navegador");
@@ -314,8 +489,8 @@ export default function Dashboard() {
         <div className="sidebar-bottom">
           <div className="help-card"><div className="help-icon"><Icon name="spark" size={17} /></div><strong>¿Necesitas ayuda?</strong><p>Estamos aquí para ayudarte.</p><button type="button" onClick={() => showNotice("Pronto podrás contactar a soporte")}>Contactar soporte <Icon name="arrow" size={14} /></button></div>
           <button className="profile-button" type="button">
-            <span className="profile-avatar">{role === "admin" ? "MC" : role === "owner" ? "AR" : "LC"}</span>
-            <span><strong>{role === "admin" ? "María Chaves" : role === "owner" ? "Andrés Rojas" : "Lucía Castro"}</strong><small>{roleLabels[role]}</small></span>
+            <span className="profile-avatar">{role === "admin" ? administratorInitials : role === "owner" ? "AR" : "LC"}</span>
+            <span><strong>{role === "admin" ? administratorName : role === "owner" ? "Andrés Rojas" : "Lucía Castro"}</strong><small>{role === "admin" ? profile.email || roleLabels[role] : roleLabels[role]}</small></span>
             <Icon name="more" size={18} />
           </button>
         </div>
@@ -325,22 +500,30 @@ export default function Dashboard() {
         <header className="topbar">
           <div className="breadcrumb"><span>IntegratPay</span><Icon name="chevron" size={14} /><strong>{role === "admin" ? "Administración" : agencyName}</strong></div>
           <div className="topbar-actions">
-            <div className="role-picker">
-              <span>Vista de prueba</span>
-              <select aria-label="Cambiar vista de rol" value={role} onChange={(event) => { setRole(event.target.value as Role); setActiveSection("Resumen"); }}>
-                <option value="admin">Administrador Matriz</option>
-                <option value="owner">Dueño de Agencia</option>
-                <option value="employee">Empleado de Agencia</option>
-              </select>
-              <Icon name="chevron" size={14} />
-            </div>
+            {process.env.NODE_ENV === "development" && (
+              <div className="role-picker">
+                <span>Vista de prueba</span>
+                <select aria-label="Cambiar vista de rol" value={role} onChange={(event) => { setRole(event.target.value as Role); setActiveSection("Resumen"); }}>
+                  <option value="admin">Administrador Matriz</option>
+                  <option value="owner">Dueño de Agencia</option>
+                  <option value="employee">Empleado de Agencia</option>
+                </select>
+                <Icon name="chevron" size={14} />
+              </div>
+            )}
+            <LogoutButton />
             <button className="icon-button notification-button" type="button" aria-label="Notificaciones" onClick={() => showNotice("No tienes notificaciones nuevas")}><Icon name="bell" /><span /></button>
             <span className="topbar-divider" />
-            <div className="account-chip"><span className="profile-avatar">{role === "admin" ? "MC" : role === "owner" ? "AR" : "LC"}</span><Icon name="chevron" size={14} /></div>
+            <div className="account-chip" title={profile.email ?? undefined}><span className="profile-avatar">{role === "admin" ? administratorInitials : role === "owner" ? "AR" : "LC"}</span><Icon name="chevron" size={14} /></div>
           </div>
         </header>
 
         <div className="page-content">
+          {loadError && (
+            <div className="data-load-error" role="alert">
+              No se pudieron cargar algunos datos: {loadError}
+            </div>
+          )}
           {role === "admin" ? (
             <AdminView
               agencies={filteredAgencies}
@@ -354,6 +537,7 @@ export default function Dashboard() {
               onToggleMethod={toggleMethod}
               onNotice={showNotice}
               section={activeSection}
+              administratorName={administratorName}
             />
           ) : role === "owner" ? (
             <OwnerView
@@ -366,6 +550,7 @@ export default function Dashboard() {
               payments={payments}
               employees={employees}
               paidVolume={paidVolume}
+              pendingVolume={pendingVolume}
               commission={commission}
               onSave={saveAgencyProfile}
               onAddEmployee={() => setModal("employee")}
@@ -373,13 +558,33 @@ export default function Dashboard() {
             />
           ) : (
             <EmployeeView
+              agencies={selectableAgencies}
               payments={payments}
-              tourist={tourist}
-              setTourist={setTourist}
-              reservation={reservation}
-              setReservation={setReservation}
+              selectedAgencyId={selectedAgencyId}
+              setSelectedAgencyId={setSelectedAgencyId}
+              customerName={customerName}
+              setCustomerName={setCustomerName}
+              customerPhone={customerPhone}
+              setCustomerPhone={setCustomerPhone}
+              customerEmail={customerEmail}
+              setCustomerEmail={setCustomerEmail}
+              description={description}
+              setDescription={setDescription}
+              currency={currency}
+              setCurrency={setCurrency}
               amount={amount}
               setAmount={setAmount}
+              expiresAt={expiresAt}
+              setExpiresAt={setExpiresAt}
+              initialStatus={initialStatus}
+              setInitialStatus={setInitialStatus}
+              selectedAgency={selectedAgency}
+              previewAmountCents={previewAmountCents}
+              previewCommissionCents={previewCommissionCents}
+              previewNetCents={previewNetCents}
+              previewValid={previewValid}
+              paymentPending={paymentPending}
+              paymentError={paymentError}
               onCreate={createPayment}
               onCopy={copyWhatsApp}
               section={activeSection}
@@ -431,6 +636,7 @@ function AdminView({
   onToggleMethod,
   onNotice,
   section,
+  administratorName,
 }: {
   agencies: Agency[];
   allAgencies: Agency[];
@@ -443,11 +649,12 @@ function AdminView({
   onToggleMethod: (id: string, method: keyof Agency["payments"]) => void;
   onNotice: (message: string) => void;
   section: string;
+  administratorName: string;
 }) {
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>{section === "Agencias" ? "Tus agencias" : section === "Equipo" ? "Equipo matriz" : section === "Configuración" ? "Configuración" : "Buenos días, María"} <span className="heading-wave">✳</span></h1><p>Este es el resumen de actividad de tu plataforma.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>{section === "Agencias" ? "Tus agencias" : section === "Equipo" ? "Equipo matriz" : section === "Configuración" ? "Configuración" : `Buenos días, ${administratorName.split(/\s+/)[0]}`} <span className="heading-wave">✳</span></h1><p>Este es el resumen de actividad de tu plataforma.</p></div>
         <button className="button-primary" type="button" onClick={onCreate}><Icon name="plus" size={17} />Crear agencia</button>
       </div>
       <div className="stats-grid stats-three">
@@ -510,6 +717,7 @@ function OwnerView({
   payments,
   employees,
   paidVolume,
+  pendingVolume,
   commission,
   onSave,
   onAddEmployee,
@@ -523,8 +731,9 @@ function OwnerView({
   setLogoName: (value: string) => void;
   payments: Payment[];
   employees: TeamMember[];
-  paidVolume: number;
-  commission: number;
+  paidVolume: string;
+  pendingVolume: string;
+  commission: string;
   onSave: (event: FormEvent<HTMLFormElement>) => void;
   onAddEmployee: () => void;
   section: string;
@@ -536,9 +745,9 @@ function OwnerView({
         <button className="button-secondary" type="button" onClick={() => window.print()}><Icon name="arrow" size={15} />Descargar resumen</button>
       </div>
       <div className="stats-grid stats-three owner-stats">
-        <StatCard label="Cobros recibidos" value={formatCurrency(paidVolume)} note="Este mes" icon="arrow" />
+        <StatCard label="Cobros recibidos" value={paidVolume} note="Por moneda · enlaces pagados" icon="arrow" />
         <StatCard label="Reservas pagadas" value={String(payments.filter((payment) => payment.status === "Pagado").length)} note="De este periodo" icon="receipt" tone="lavender" />
-        <StatCard label="Pendiente de pago" value={formatCurrency(payments.filter((payment) => payment.status === "Pendiente").reduce((sum, payment) => sum + payment.amount, 0))} note="Links por completar" icon="clock" tone="peach" />
+        <StatCard label="Pendiente de pago" value={pendingVolume} note="Por moneda · enlaces pendientes" icon="clock" tone="peach" />
       </div>
       <div className="owner-grid">
         <section className="panel brand-panel">
@@ -561,7 +770,7 @@ function OwnerView({
         <div className="panel-header"><div><h2>{section === "Cobros" ? "Todos los cobros" : "Cobros recientes"}</h2><p>Consulta el estado de tus links de pago y reservas.</p></div><button className="text-link" type="button">Ver todos <Icon name="arrow" size={14} /></button></div>
         <PaymentTable payments={payments.slice(0, 4)} showDate />
       </section>
-      <div className="owner-commission"><span className="commission-icon"><Icon name="receipt" size={18} /></span><span><strong>Comisión de plataforma</strong><small>Tu comisión actual es de 1.5% por cobro procesado.</small></span><strong>{formatCurrency(commission)} <small>este mes</small></strong></div>
+      <div className="owner-commission"><span className="commission-icon"><Icon name="receipt" size={18} /></span><span><strong>Comisión de plataforma</strong><small>Comisiones registradas en los cobros pagados, por moneda.</small></span><strong>{commission} <small>este mes</small></strong></div>
     </>
   );
 }
@@ -574,7 +783,7 @@ function PaymentTable({ payments, showDate = false }: { payments: Payment[]; sho
         <tbody>{payments.map((payment) => <tr key={payment.id}>
           <td><div className="reservation-cell"><span className="reservation-icon"><Icon name="receipt" size={15} /></span><span><strong>{payment.reservation}</strong><small>{payment.id}</small></span></div></td>
           <td className="tourist-cell">{payment.tourist}</td>
-          <td className="money-cell">{formatCurrency(payment.amount)}</td>
+          <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
           <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
           {showDate && <td className="date-cell">{payment.date}</td>}
           <td><button className="table-more" type="button" aria-label={`Opciones del cobro ${payment.id}`}><Icon name="more" /></button></td>
@@ -585,25 +794,65 @@ function PaymentTable({ payments, showDate = false }: { payments: Payment[]; sho
 }
 
 function EmployeeView({
+  agencies,
   payments,
-  tourist,
-  setTourist,
-  reservation,
-  setReservation,
+  selectedAgencyId,
+  setSelectedAgencyId,
+  customerName,
+  setCustomerName,
+  customerPhone,
+  setCustomerPhone,
+  customerEmail,
+  setCustomerEmail,
+  description,
+  setDescription,
+  currency,
+  setCurrency,
   amount,
   setAmount,
+  expiresAt,
+  setExpiresAt,
+  initialStatus,
+  setInitialStatus,
+  selectedAgency,
+  previewAmountCents,
+  previewCommissionCents,
+  previewNetCents,
+  previewValid,
+  paymentPending,
+  paymentError,
   onCreate,
   onCopy,
   section,
 }: {
+  agencies: Agency[];
   payments: Payment[];
-  tourist: string;
-  setTourist: (value: string) => void;
-  reservation: string;
-  setReservation: (value: string) => void;
+  selectedAgencyId: string;
+  setSelectedAgencyId: (value: string) => void;
+  customerName: string;
+  setCustomerName: (value: string) => void;
+  customerPhone: string;
+  setCustomerPhone: (value: string) => void;
+  customerEmail: string;
+  setCustomerEmail: (value: string) => void;
+  description: string;
+  setDescription: (value: string) => void;
+  currency: PaymentCurrency;
+  setCurrency: (value: PaymentCurrency) => void;
   amount: string;
   setAmount: (value: string) => void;
-  onCreate: (event: FormEvent<HTMLFormElement>) => void;
+  expiresAt: string;
+  setExpiresAt: (value: string) => void;
+  initialStatus: NewPaymentStatus;
+  setInitialStatus: (value: NewPaymentStatus) => void;
+  selectedAgency: Agency | undefined;
+  previewAmountCents: number;
+  previewCommissionCents: number;
+  previewNetCents: number;
+  previewValid: boolean;
+  paymentPending: boolean;
+  paymentError: string;
+  onCreate: (event: FormEvent<HTMLFormElement>) => void | Promise<void>;
   onCopy: (payment: Payment) => void;
   section: string;
 }) {
@@ -619,11 +868,141 @@ function EmployeeView({
           <h2>Nuevo link de cobro</h2>
           <p className="form-intro">Completa los datos de la reserva para generar un link de pago.</p>
           <form className="payment-form" onSubmit={onCreate}>
-            <label>Nombre del turista<input value={tourist} onChange={(event) => setTourist(event.target.value)} placeholder="Ej. Sofía Ramírez" required /></label>
-            <label>Código de reserva<input value={reservation} onChange={(event) => setReservation(event.target.value)} placeholder="Ej. BHT-2025-085" required /></label>
-            <label>Monto a cobrar<span className="amount-input"><span>USD $</span><input type="number" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" min="0.01" step="0.01" required /></span></label>
-            <div className="payment-secure-note"><span className="secure-dot" />El link se genera de forma segura para tu cliente.</div>
-            <button className="button-primary create-link-button" type="submit"><Icon name="link" size={16} />Generar link de cobro</button>
+            {agencies.length === 0 && (
+              <p className="payment-warning" role="status">
+                Primero debe existir una agencia activa en la tabla agencies para crear un enlace.
+              </p>
+            )}
+            <label htmlFor="payment-agency">Agencia
+              <select
+                id="payment-agency"
+                value={selectedAgencyId}
+                onChange={(event) => setSelectedAgencyId(event.target.value)}
+                required
+                disabled={!agencies.length || paymentPending}
+              >
+                <option value="">Selecciona una agencia</option>
+                {agencies.map((agency) => (
+                  <option value={agency.id} key={agency.id}>{agency.name}</option>
+                ))}
+              </select>
+            </label>
+            <label htmlFor="payment-customer">Nombre del cliente
+              <input
+                id="payment-customer"
+                value={customerName}
+                onChange={(event) => setCustomerName(event.target.value)}
+                placeholder="Ej. Sofía Ramírez"
+                required
+                disabled={paymentPending}
+              />
+            </label>
+            <div className="payment-fields-row">
+              <label htmlFor="payment-phone">Teléfono <span>(opcional)</span>
+                <input
+                  id="payment-phone"
+                  type="tel"
+                  value={customerPhone}
+                  onChange={(event) => setCustomerPhone(event.target.value)}
+                  placeholder="+1 809 555 0100"
+                  disabled={paymentPending}
+                />
+              </label>
+              <label htmlFor="payment-email">Correo electrónico <span>(opcional)</span>
+                <input
+                  id="payment-email"
+                  type="email"
+                  value={customerEmail}
+                  onChange={(event) => setCustomerEmail(event.target.value)}
+                  placeholder="cliente@correo.com"
+                  disabled={paymentPending}
+                />
+              </label>
+            </div>
+            <label htmlFor="payment-description">Descripción del servicio <span>(opcional)</span>
+              <textarea
+                id="payment-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Ej. Traslado del aeropuerto al hotel"
+                rows={2}
+                disabled={paymentPending}
+              />
+            </label>
+            <div className="payment-fields-row">
+              <label htmlFor="payment-currency">Moneda
+                <select
+                  id="payment-currency"
+                  value={currency}
+                  onChange={(event) => setCurrency(event.target.value as PaymentCurrency)}
+                  disabled={paymentPending}
+                >
+                  <option value="USD">USD</option>
+                  <option value="DOP">DOP</option>
+                </select>
+              </label>
+              <label htmlFor="payment-amount">Importe
+                <input
+                  id="payment-amount"
+                  type="number"
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                  placeholder="0.00"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  disabled={paymentPending}
+                />
+              </label>
+            </div>
+            <label htmlFor="payment-expires">Vencimiento <span>(opcional)</span>
+              <input
+                id="payment-expires"
+                type="datetime-local"
+                value={expiresAt}
+                onChange={(event) => setExpiresAt(event.target.value)}
+                disabled={paymentPending}
+              />
+            </label>
+            <div className="payment-fields-row">
+              <label htmlFor="payment-status">Estado inicial
+                <select
+                  id="payment-status"
+                  value={initialStatus}
+                  onChange={(event) => setInitialStatus(event.target.value as NewPaymentStatus)}
+                  disabled={paymentPending}
+                >
+                  <option value="pending">Pendiente</option>
+                  <option value="draft">Borrador</option>
+                </select>
+              </label>
+              <label htmlFor="payment-provider">Pasarela
+                <input id="payment-provider" value="Tilopay" readOnly />
+              </label>
+            </div>
+            <div className="payment-preview" aria-live="polite">
+              <div><span>Desglose estimado</span><strong>{selectedAgency ? formatCommissionRate(selectedAgency.commission) : "—"}</strong></div>
+              <p><span>Importe</span><strong>{formatPaymentCurrency(previewAmountCents / 100, currency)}</strong></p>
+              <p><span>Comisión estimada</span><strong>{formatPaymentCurrency(previewCommissionCents / 100, currency)}</strong></p>
+              <p><span>Neto para la agencia</span><strong>{formatPaymentCurrency(previewNetCents / 100, currency)}</strong></p>
+              {!previewValid && amount && (
+                <small>Escribe un importe positivo con hasta 2 decimales para ver el cálculo.</small>
+              )}
+            </div>
+            {paymentError && (
+              <p className="login-error payment-action-error" role="alert">
+                {paymentError}
+              </p>
+            )}
+            <div className="payment-secure-note"><span className="secure-dot" />El enlace se guarda de forma segura con tu sesión de IntegratPay.</div>
+            <button
+              className="button-primary create-link-button"
+              type="submit"
+              disabled={paymentPending || !agencies.length}
+            >
+              <Icon name="link" size={16} />
+              {paymentPending ? "Creando enlace..." : "Generar link de cobro"}
+            </button>
           </form>
         </section>
         <section className="employee-side-card">
@@ -640,14 +1019,14 @@ function EmployeeView({
             <thead><tr><th>DETALLE DEL COBRO</th><th>MONTO</th><th>ESTADO</th><th>FECHA</th><th>MENSAJE</th></tr></thead>
             <tbody>{payments.map((payment) => <tr key={payment.id}>
               <td><div className="reservation-cell"><span className="reservation-icon"><Icon name="link" size={15} /></span><span><strong>{payment.tourist}</strong><small>{payment.reservation}</small><small className="payment-link-preview">{payment.link}</small></span></div></td>
-              <td className="money-cell">{formatCurrency(payment.amount)}</td>
+              <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
               <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
               <td className="date-cell">{payment.date}</td>
               <td><button className="copy-message-button" type="button" onClick={() => onCopy(payment)}><Icon name="copy" size={14} />Copiar para WhatsApp</button></td>
             </tr>)}</tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Todos los montos se muestran en <strong>USD</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>
+        <div className="table-footer"><span>Monedas disponibles: <strong>USD y DOP</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>
       </section>
       <p className="employee-footnote"><Icon name="check" size={14} />No tienes acceso a la configuración ni a los totales de la agencia.</p>
     </>

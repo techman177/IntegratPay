@@ -1,4 +1,12 @@
 export type Role = "admin" | "owner" | "employee";
+export type PaymentCurrency = "USD" | "DOP";
+export type PaymentStatus =
+  | "Pendiente"
+  | "Pagado"
+  | "Borrador"
+  | "Vencido"
+  | "Cancelado"
+  | "Reembolsado";
 
 export type Agency = {
   id: string;
@@ -17,12 +25,17 @@ export type Agency = {
 
 export type Payment = {
   id: string;
+  shortCode?: string;
+  agencyId?: string;
   tourist: string;
   reservation: string;
   amount: number;
-  status: "Pendiente" | "Pagado";
+  currency?: PaymentCurrency;
+  status: PaymentStatus;
   date: string;
   link: string;
+  whatsappMessage?: string | null;
+  commissionAmount?: number;
 };
 
 export const initialAgencies: Agency[] = [
