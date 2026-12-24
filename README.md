@@ -1,36 +1,35 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# IntegratPay
 
-## Getting Started
+Panel de prueba para que IntegratCore y sus agencias gestionen links de cobro, reservas y equipo. La interfaz está en español y permite alternar entre tres vistas con el selector «Vista de prueba».
 
-First, run the development server:
+## Ejecutar localmente
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abre [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Vistas incluidas
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- **Administrador Matriz:** agencias, estado, métodos de pago y comisión de plataforma.
+- **Dueño de Agencia:** perfil y marca de su agencia, equipo, cobros y reservas.
+- **Empleado de Agencia:** generación de links de prueba y mensajes para WhatsApp.
 
-## Learn More
+Todos los datos y cambios viven en memoria y se restablecen al recargar. Los links y estados son demostrativos; no se conectan a un proveedor de pagos ni se procesan transacciones reales.
 
-To learn more about Next.js, take a look at the following resources:
+## Estructura
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `app/components/`: dashboard interactivo y vistas por rol.
+- `lib/demo-data.ts`: tipos y datos iniciales en memoria.
+- `app/`: ruta de entrada, layout y estilos globales.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+La separación entre datos de demostración y la interfaz permite sustituir `lib/demo-data.ts` por servicios de Supabase y conectar Tilopay en una fase posterior.
 
-## Deploy on Vercel
+## Comprobaciones
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run lint
+npm run build
+```
