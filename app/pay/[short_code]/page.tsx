@@ -1,0 +1,223 @@
+import { Suspense } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { io } from "next/cache";
+import type { PaymentCurrency } from "@/lib/demo-data";
+import { formatCurrencyAmount } from "@/lib/payments/money";
+import { createClient } from "@/lib/supabase/server";
+
+type PublicPaymentStatus = "pending" | "paid" | "expired" | "cancelled";
+
+type PublicPaymentLink = {
+  agency_name: string;
+  agency_logo_url: string | null;
+  customer_name: string;
+  description: string | null;
+  reservation_code: string;
+  amount: number;
+  currency: PaymentCurrency;
+  status: PublicPaymentStatus;
+};
+
+type PublicPaymentPageProps = {
+  params: Promise<{ short_code: string }>;
+};
+
+const publicStatusLabels: Record<PublicPaymentStatus, string> = {
+  pending: "Pendiente",
+  paid: "Pagado",
+  expired: "Expirado",
+  cancelled: "Cancelado",
+};
+
+function parsePublicPayment(value: unknown): PublicPaymentLink | null {
+  if (typeof value !== "object" || value === null) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.agency_name !== "string" ||
+    typeof row.customer_name !== "string" ||
+    typeof row.reservation_code !== "string" ||
+    (row.currency !== "USD" &&
+      row.currency !== "DOP" &&
+      row.currency !== "EUR") ||
+    typeof row.status !== "string" ||
+    !Object.hasOwn(publicStatusLabels, row.status)
+  ) {
+    return null;
+  }
+
+  const amount = Number(row.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  return {
+    agency_name: row.agency_name,
+    agency_logo_url:
+      typeof row.agency_logo_url === "string" ? row.agency_logo_url : null,
+    customer_name: row.customer_name,
+    description:
+      typeof row.description === "string" ? row.description : null,
+    reservation_code: row.reservation_code,
+    amount,
+    currency: row.currency,
+    status: row.status as PublicPaymentStatus,
+  };
+}
+
+export default function PublicPaymentPage({
+  params,
+}: PublicPaymentPageProps) {
+  return (
+    <Suspense fallback={<PublicPaymentLoading />}>
+      <PublicPaymentContent params={params} />
+    </Suspense>
+  );
+}
+
+async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
+  await io();
+  const { short_code: shortCode } = await params;
+  if (!/^[A-Za-z0-9_-]{8}$/.test(shortCode)) {
+    return <PublicPaymentNotFound />;
+  }
+
+  let supabase: Awaited<ReturnType<typeof createClient>>;
+  try {
+    supabase = await createClient();
+  } catch {
+    return <PublicPaymentUnavailable />;
+  }
+
+  let result;
+  try {
+    result = await supabase.rpc("get_public_payment_link", {
+      p_short_code: shortCode,
+    });
+  } catch {
+    return <PublicPaymentUnavailable />;
+  }
+  if (result.error) {
+    return <PublicPaymentUnavailable />;
+  }
+
+  const record = Array.isArray(result.data)
+    ? parsePublicPayment(result.data[0])
+    : null;
+  if (!record) {
+    return <PublicPaymentNotFound />;
+  }
+
+  const initials = record.agency_name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+
+  return (
+    <main className="public-payment-page">
+      <article className="public-payment-card">
+        <Link className="public-payment-brand" href="/login" aria-label="IntegratPay">
+          <span className="auth-brand-mark"><i /><i /><i /></span>
+          <span>integrat<span>pay</span></span>
+        </Link>
+        <div className="public-agency">
+          {record.agency_logo_url ? (
+            <Image
+              className="public-agency-logo"
+              src={record.agency_logo_url}
+              alt={`Logo de ${record.agency_name}`}
+              width={48}
+              height={48}
+              unoptimized
+            />
+          ) : (
+            <span className="public-agency-initials">{initials}</span>
+          )}
+          <span><small>ENLACE DE PAGO DE</small><strong>{record.agency_name}</strong></span>
+        </div>
+        <div className="public-payment-heading">
+          <span>Hola, {record.customer_name}</span>
+          <h1>Detalle de tu pago</h1>
+          {record.description && <p>{record.description}</p>}
+        </div>
+        <div className="public-payment-amount">
+          <small>MONTO A PAGAR</small>
+          <strong>{formatCurrencyAmount(record.amount, record.currency)}</strong>
+        </div>
+        <dl className="public-payment-details">
+          <div>
+            <dt>Código de referencia</dt>
+            <dd>{record.reservation_code}</dd>
+          </div>
+          <div>
+            <dt>Estado del enlace</dt>
+            <dd>
+              <span className={`public-status public-status-${record.status}`}>
+                {publicStatusLabels[record.status]}
+              </span>
+            </dd>
+          </div>
+        </dl>
+        <button className="public-pay-disabled" type="button" disabled>
+          Pagar ahora (pasarela próximamente)
+        </button>
+        <p className="public-payment-note">
+          Este enlace es informativo. La pasarela de pago estará disponible próximamente.
+        </p>
+        <p className="public-payment-footer">Pagos seguros con IntegratPay</p>
+      </article>
+    </main>
+  );
+}
+
+function PublicPaymentNotFound() {
+  return (
+    <PublicPaymentMessage
+      title="No encontramos este enlace"
+      message="Verifica que el enlace esté completo o solicita uno nuevo a la agencia."
+    />
+  );
+}
+
+function PublicPaymentUnavailable() {
+  return (
+    <PublicPaymentMessage
+      title="No pudimos consultar el enlace"
+      message="Intenta nuevamente más tarde o contacta a la agencia."
+    />
+  );
+}
+
+function PublicPaymentMessage({
+  title,
+  message,
+}: {
+  title: string;
+  message: string;
+}) {
+  return (
+    <main className="public-payment-page">
+      <article className="public-payment-card public-payment-message">
+        <Link className="public-payment-brand" href="/login" aria-label="IntegratPay">
+          <span className="auth-brand-mark"><i /><i /><i /></span>
+          <span>integrat<span>pay</span></span>
+        </Link>
+        <span className="public-message-icon" aria-hidden="true">!</span>
+        <h1>{title}</h1>
+        <p>{message}</p>
+        <Link className="public-back-link" href="/login">Ir a IntegratPay</Link>
+      </article>
+    </main>
+  );
+}
+
+function PublicPaymentLoading() {
+  return (
+    <main className="public-payment-page">
+      <article className="public-payment-card public-payment-loading">
+        <span className="auth-brand-mark"><i /><i /><i /></span>
+        <span>Consultando el enlace de pago...</span>
+      </article>
+    </main>
+  );
+}

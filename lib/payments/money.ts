@@ -1,3 +1,23 @@
+import type { PaymentCurrency } from "@/lib/demo-data";
+
+const currencySymbols: Record<PaymentCurrency, string> = {
+  USD: "US$",
+  DOP: "RD$",
+  EUR: "€",
+};
+
+export function formatCurrencyAmount(
+  amount: number,
+  currency: PaymentCurrency,
+): string {
+  const formattedAmount = new Intl.NumberFormat("es-DO", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+
+  return `${currencySymbols[currency]} ${formattedAmount}`;
+}
+
 export function calculateCommissionCents(
   amountCents: number,
   commissionRatePercent: number,

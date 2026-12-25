@@ -2,10 +2,13 @@
 
 import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { calculateCommissionCents } from "@/lib/payments/money";
+import {
+  calculateCommissionCents,
+  formatCurrencyAmount,
+} from "@/lib/payments/money";
 import { createClient } from "@/lib/supabase/server";
 
-export type PaymentCurrency = "USD" | "DOP";
+export type PaymentCurrency = "USD" | "DOP" | "EUR";
 export type NewPaymentStatus = "pending" | "draft";
 export type PaymentLinkStatus =
   | NewPaymentStatus
@@ -71,10 +74,6 @@ function makeShortCode(): string {
   return randomBytes(6).toString("base64url");
 }
 
-function formatAmount(amount: number): string {
-  return amount.toFixed(2);
-}
-
 export async function createPaymentLinkAction(
   input: CreatePaymentLinkInput,
 ): Promise<CreatePaymentLinkResult> {
@@ -133,8 +132,8 @@ export async function createPaymentLinkAction(
 
   const currency =
     input.currency === undefined ? "USD" : input.currency;
-  if (currency !== "USD" && currency !== "DOP") {
-    return { ok: false, error: "La moneda debe ser USD o DOP." };
+  if (currency !== "USD" && currency !== "DOP" && currency !== "EUR") {
+    return { ok: false, error: "La moneda debe ser USD, DOP o EUR." };
   }
 
   const amountText =
@@ -264,7 +263,7 @@ export async function createPaymentLinkAction(
       `Hola ${customerName},`,
       `Aquí tienes tu enlace de pago para ${agencyResult.data.name}.`,
       ...(description ? [`Servicio: ${description}.`] : []),
-      `Monto: ${currency} ${formatAmount(amount)}.`,
+      `Monto: ${formatCurrencyAmount(amount, currency)}.`,
       `Código de reserva: ${reservationCode}.`,
       `Enlace: ${paymentUrl}`,
     ].join(" ");

@@ -1,5 +1,40 @@
+import { formatCurrencyAmount } from "@/lib/payments/money";
+
 export type Role = "admin" | "owner" | "employee";
-export type PaymentCurrency = "USD" | "DOP";
+export type PaymentCurrency = "USD" | "DOP" | "EUR";
+export type MatrixCurrencyTotals = {
+  pendingAmount: number;
+  paidAmount: number;
+  commissionAmount: number;
+  netAgencyAmount: number;
+  pendingCount: number;
+  paidCount: number;
+};
+export type MatrixSummary = {
+  agencyCount: number;
+  linkCount: number;
+  pendingCount: number;
+  paidCount: number;
+  currencies: Record<PaymentCurrency, MatrixCurrencyTotals>;
+  paidByAgency: Record<
+    string,
+    Partial<Record<PaymentCurrency, { amount: number; commission: number }>>
+  >;
+};
+export type MatrixTeamMember = {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  role: string;
+  agencyName: string | null;
+  active: boolean;
+};
+export type MatrixAgencySetting = {
+  id: string;
+  name: string;
+  commission: number;
+  active: boolean;
+};
 export type PaymentStatus =
   | "Pendiente"
   | "Pagado"
@@ -28,6 +63,7 @@ export type Payment = {
   shortCode?: string;
   agencyId?: string;
   tourist: string;
+  customerPhone?: string | null;
   reservation: string;
   amount: number;
   currency?: PaymentCurrency;
@@ -120,9 +156,7 @@ export const initialPayments: Payment[] = [
   },
 ];
 
-export const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("es-CR", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(value);
+export const formatCurrency = (
+  value: number,
+  currency: PaymentCurrency = "USD",
+) => formatCurrencyAmount(value, currency);

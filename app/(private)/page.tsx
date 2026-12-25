@@ -5,7 +5,13 @@ import {
   redirectForMatrixAdminAccess,
 } from "@/lib/auth/matrix-admin";
 import { createClient } from "@/lib/supabase/server";
-import type { Agency, Payment } from "@/lib/demo-data";
+import type {
+  Agency,
+  MatrixAgencySetting,
+  MatrixSummary,
+  MatrixTeamMember,
+  Payment,
+} from "@/lib/demo-data";
 import type {
   PaymentCurrency,
   PaymentLinkStatus,
@@ -25,6 +31,7 @@ type PaymentLinkRow = {
   short_code: string;
   agency_id: string;
   customer_name: string;
+  customer_phone: string | null;
   reservation_code: string;
   currency: PaymentCurrency;
   amount: number | string;
@@ -33,6 +40,154 @@ type PaymentLinkRow = {
   whatsapp_message: string | null;
   created_at: string;
 };
+
+type MatrixPaymentRow = {
+  agency_id: string;
+  currency: PaymentCurrency;
+  amount: number | string;
+  commission_amount: number | string;
+  net_agency_amount: number | string;
+  status: PaymentLinkStatus;
+};
+
+type ProfileRow = {
+  id: string;
+  agency_id: string | null;
+  role: string;
+  active: boolean;
+  full_name: string | null;
+  email: string | null;
+};
+
+const currencies: PaymentCurrency[] = ["USD", "DOP", "EUR"];
+
+function createEmptyMatrixSummary(agencyCount: number): MatrixSummary {
+  return {
+    agencyCount,
+    linkCount: 0,
+    pendingCount: 0,
+    paidCount: 0,
+    paidByAgency: {},
+    currencies: {
+      USD: emptyCurrencyTotals(),
+      DOP: emptyCurrencyTotals(),
+      EUR: emptyCurrencyTotals(),
+    },
+  };
+}
+
+function emptyCurrencyTotals() {
+  return {
+    pendingAmount: 0,
+    paidAmount: 0,
+    commissionAmount: 0,
+    netAgencyAmount: 0,
+    pendingCount: 0,
+    paidCount: 0,
+  };
+}
+
+function toCents(value: number | string): number {
+  const amount = Number(value);
+  const cents = Math.round(amount * 100);
+  if (!Number.isFinite(amount) || !Number.isSafeInteger(cents)) {
+    throw new Error("Supabase devolvió un importe no válido para el resumen.");
+  }
+  return cents;
+}
+
+function addCents(current: number, value: number | string): number {
+  const total = current + toCents(value);
+  if (!Number.isSafeInteger(total)) {
+    throw new Error("El total por moneda excede el rango seguro.");
+  }
+  return total;
+}
+
+function summarizePayments(
+  rows: MatrixPaymentRow[],
+  agencyCount: number,
+): MatrixSummary {
+  const summary = createEmptyMatrixSummary(agencyCount);
+  const centsByCurrency: Record<
+    PaymentCurrency,
+    {
+      pendingAmount: number;
+      paidAmount: number;
+      commissionAmount: number;
+      netAgencyAmount: number;
+    }
+  > = {
+    USD: { pendingAmount: 0, paidAmount: 0, commissionAmount: 0, netAgencyAmount: 0 },
+    DOP: { pendingAmount: 0, paidAmount: 0, commissionAmount: 0, netAgencyAmount: 0 },
+    EUR: { pendingAmount: 0, paidAmount: 0, commissionAmount: 0, netAgencyAmount: 0 },
+  };
+
+  for (const row of rows) {
+    if (!currencies.includes(row.currency)) {
+      throw new Error("Supabase devolvió una moneda no compatible.");
+    }
+    summary.linkCount += 1;
+    const totals = summary.currencies[row.currency];
+    const cents = centsByCurrency[row.currency];
+
+    if (row.status === "pending") {
+      summary.pendingCount += 1;
+      totals.pendingCount += 1;
+      cents.pendingAmount = addCents(cents.pendingAmount, row.amount);
+    } else if (row.status === "paid") {
+      summary.paidCount += 1;
+      totals.paidCount += 1;
+      cents.paidAmount = addCents(cents.paidAmount, row.amount);
+      cents.commissionAmount = addCents(cents.commissionAmount, row.commission_amount);
+      cents.netAgencyAmount = addCents(cents.netAgencyAmount, row.net_agency_amount);
+      const agencyCents = summary.paidByAgency[row.agency_id] ??= {};
+      const agencyCurrency = agencyCents[row.currency] ??= {
+        amount: 0,
+        commission: 0,
+      };
+      agencyCurrency.amount =
+        addCents(Math.round(agencyCurrency.amount * 100), row.amount) / 100;
+      agencyCurrency.commission =
+        addCents(Math.round(agencyCurrency.commission * 100), row.commission_amount) / 100;
+    }
+  }
+
+  for (const currency of currencies) {
+    const cents = centsByCurrency[currency];
+    const totals = summary.currencies[currency];
+    totals.pendingAmount = cents.pendingAmount / 100;
+    totals.paidAmount = cents.paidAmount / 100;
+    totals.commissionAmount = cents.commissionAmount / 100;
+    totals.netAgencyAmount = cents.netAgencyAmount / 100;
+  }
+
+  return summary;
+}
+
+async function loadMatrixPaymentRows(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+): Promise<MatrixPaymentRow[]> {
+  const pageSize = 1000;
+  const rows: MatrixPaymentRow[] = [];
+
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .from("payment_links")
+      .select("agency_id, currency, amount, commission_amount, net_agency_amount, status")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(offset, offset + pageSize - 1);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const page = (data ?? []) as MatrixPaymentRow[];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
 
 function paymentStatusLabel(status: PaymentLinkStatus): Payment["status"] {
   switch (status) {
@@ -75,6 +230,9 @@ export default async function Home() {
 
   let agencyRows: AgencyRow[] = [];
   let paymentRows: PaymentLinkRow[] = [];
+  let matrixPaymentRows: MatrixPaymentRow[] = [];
+  let teamRows: ProfileRow[] = [];
+  let matrixAgencyRows: MatrixAgencySetting[] = [];
 
   if (supabase) {
     const [agencyResult, paymentResult] = await Promise.all([
@@ -91,7 +249,7 @@ export default async function Home() {
         supabase
           .from("payment_links")
           .select(
-            "id, short_code, agency_id, customer_name, reservation_code, currency, amount, commission_amount, status, whatsapp_message, created_at",
+            "id, short_code, agency_id, customer_name, customer_phone, reservation_code, currency, amount, commission_amount, status, whatsapp_message, created_at",
           )
           .order("created_at", { ascending: false })
           .limit(50),
@@ -119,7 +277,87 @@ export default async function Home() {
     } else {
       paymentRows = (paymentResult.result?.data ?? []) as PaymentLinkRow[];
     }
+
+    try {
+      matrixPaymentRows = await loadMatrixPaymentRows(supabase);
+    } catch (error) {
+      loadErrors.push(`Resumen: ${loadErrorMessage(error)}`);
+    }
+
+    const [teamResult, matrixAgencyResult] = await Promise.all([
+      Promise.resolve(
+        supabase
+          .from("profiles")
+          .select("id, agency_id, role, active, full_name, email")
+          .order("full_name", { ascending: true }),
+      )
+        .then((result) => ({ result, failure: null as unknown }))
+        .catch((failure: unknown) => ({ result: null, failure })),
+      Promise.resolve(
+        supabase
+          .from("agencies")
+          .select("id, name, commission_rate, active")
+          .order("name", { ascending: true }),
+      )
+        .then((result) => ({ result, failure: null as unknown }))
+        .catch((failure: unknown) => ({ result: null, failure })),
+    ]);
+
+    if (teamResult.failure) {
+      loadErrors.push(`Equipo: ${loadErrorMessage(teamResult.failure)}`);
+    } else if (teamResult.result?.error) {
+      loadErrors.push(`Equipo: ${teamResult.result.error.message}`);
+    } else {
+      teamRows = (teamResult.result?.data ?? []) as ProfileRow[];
+    }
+
+    if (matrixAgencyResult.failure) {
+      loadErrors.push(`Configuración de agencias: ${loadErrorMessage(matrixAgencyResult.failure)}`);
+    } else if (matrixAgencyResult.result?.error) {
+      loadErrors.push(`Configuración de agencias: ${matrixAgencyResult.result.error.message}`);
+    } else {
+      matrixAgencyRows = ((matrixAgencyResult.result?.data ?? []) as {
+        id: string;
+        name: string;
+        commission_rate: number | string;
+        active: boolean;
+      }[]).map((agency) => ({
+        id: agency.id,
+        name: agency.name,
+        commission: Number(agency.commission_rate),
+        active: agency.active,
+      }));
+    }
   }
+
+  let matrixSummary = createEmptyMatrixSummary(matrixAgencyRows.length);
+  try {
+    matrixSummary = summarizePayments(matrixPaymentRows, matrixAgencyRows.length);
+  } catch (error) {
+    loadErrors.push(`Resumen: ${loadErrorMessage(error)}`);
+  }
+
+  const teamMembers: MatrixTeamMember[] = teamRows.map((member) => ({
+    id: member.id,
+    fullName: member.full_name,
+    email: member.email,
+    role: member.role,
+    agencyName:
+      member.agency_id === null
+        ? "Matriz / Sin agencia"
+        : matrixAgencyRows.find((agency) => agency.id === member.agency_id)?.name ??
+          "Agencia asignada, no visible por RLS",
+    active: member.active,
+  }));
+  const currentProfile = teamRows.find((member) => member.id === access.user.id);
+  const profileAgencySetting = currentProfile?.agency_id
+    ? matrixAgencyRows.find((agency) => agency.id === currentProfile.agency_id) ?? null
+    : null;
+  const profileAgencyConfigError = !currentProfile
+    ? "No se pudo leer agency_id del perfil autenticado bajo las políticas RLS."
+    : currentProfile.agency_id && !profileAgencySetting
+      ? "El perfil tiene una agencia asignada, pero no es visible en la consulta permitida por RLS."
+      : null;
 
   const initialAgencies: Agency[] = agencyRows.map((agency) => ({
     id: agency.id,
@@ -136,6 +374,7 @@ export default async function Home() {
     shortCode: payment.short_code,
     agencyId: payment.agency_id,
     tourist: payment.customer_name,
+    customerPhone: payment.customer_phone,
     reservation: payment.reservation_code,
     amount: Number(payment.amount),
     commissionAmount: Number(payment.commission_amount),
@@ -157,6 +396,15 @@ export default async function Home() {
       }}
       initialAgencies={initialAgencies}
       initialPayments={initialPayments}
+      matrixSummary={matrixSummary}
+      teamMembers={teamMembers}
+      matrixAgencySettings={matrixAgencyRows}
+      profileAgencySetting={profileAgencySetting}
+      profileAgencyConfigError={profileAgencyConfigError}
+      teamAccessError={
+        loadErrors.find((error) => error.startsWith("Equipo:"))?.replace("Equipo: ", "") ??
+        null
+      }
       loadError={loadErrors.length ? loadErrors.join(" · ") : null}
     />
   );

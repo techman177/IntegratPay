@@ -1,6 +1,12 @@
 "use client";
 
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useMemo,
+  useSyncExternalStore,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   createPaymentLinkAction,
   type CreatePaymentLinkInput,
@@ -8,14 +14,23 @@ import {
   type PaymentLinkRecord,
 } from "@/app/actions/payments";
 import {
-  formatCurrency,
   type Agency,
+  type MatrixAgencySetting,
+  type MatrixSummary,
+  type MatrixTeamMember,
   type Payment,
   type PaymentCurrency,
   type Role,
 } from "@/lib/demo-data";
-import { calculateCommissionCents } from "@/lib/payments/money";
+import {
+  calculateCommissionCents,
+  formatCurrencyAmount,
+} from "@/lib/payments/money";
 import LogoutButton from "@/app/components/logout-button";
+
+const subscribeToLocation = () => () => {};
+const getClientOrigin = () => window.location.origin;
+const getServerOrigin = () => "";
 
 type IconName =
   | "grid"
@@ -36,11 +51,6 @@ type IconName =
   | "more"
   | "close"
   | "spark";
-
-type TeamMember = {
-  name: string;
-  email: string;
-};
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const shared = {
@@ -106,6 +116,7 @@ function dashboardPayment(record: PaymentLinkRecord): Payment {
     shortCode: record.short_code,
     agencyId: record.agency_id,
     tourist: record.customer_name,
+    customerPhone: record.customer_phone,
     reservation: record.reservation_code,
     amount: Number(record.amount),
     currency: record.currency,
@@ -121,23 +132,40 @@ function dashboardPayment(record: PaymentLinkRecord): Payment {
 }
 
 function formatPaymentCurrency(amount: number, currency: PaymentCurrency = "USD") {
-  return new Intl.NumberFormat("es-DO", {
-    style: "currency",
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
+  return formatCurrencyAmount(amount, currency);
 }
 
 function formatCommissionRate(rate: number) {
   return `${rate.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}%`;
 }
 
+function getWhatsAppMessage(payment: Payment, appBaseUrl: string) {
+  if (!payment.whatsappMessage) return null;
+  if (!appBaseUrl || !payment.shortCode) return payment.whatsappMessage;
+
+  const paymentUrl = `${appBaseUrl.replace(/\/+$/, "")}/pay/${payment.shortCode}`;
+  if (/Enlace:\s*\S+/u.test(payment.whatsappMessage)) {
+    return payment.whatsappMessage.replace(
+      /Enlace:\s*\S+/u,
+      `Enlace: ${paymentUrl}`,
+    );
+  }
+  return `${payment.whatsappMessage} Enlace: ${paymentUrl}`;
+}
+
+function getWhatsAppHref(payment: Payment, appBaseUrl: string) {
+  const message = getWhatsAppMessage(payment, appBaseUrl);
+  if (!message) return null;
+  const phone = payment.customerPhone?.replace(/\D/g, "") ?? "";
+  const recipient = phone ? `/${phone}` : "/";
+  return `https://wa.me${recipient}?text=${encodeURIComponent(message)}`;
+}
+
 function formatCurrencyTotals(
   payments: Payment[],
   getAmount: (payment: Payment) => number,
 ): string {
-  const totals: Record<PaymentCurrency, number> = { USD: 0, DOP: 0 };
+  const totals: Record<PaymentCurrency, number> = { USD: 0, DOP: 0, EUR: 0 };
   payments.forEach((payment) => {
     totals[payment.currency ?? "USD"] += getAmount(payment);
   });
@@ -170,29 +198,6 @@ function Avatar({
     <span className={`avatar ${size === "small" ? "avatar-small" : ""}`} style={{ backgroundColor: `${color}18`, color }}>
       {initials}
     </span>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: () => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      className={`toggle ${checked ? "toggle-on" : ""}`}
-      onClick={onChange}
-    >
-      <span />
-    </button>
   );
 }
 
@@ -247,28 +252,33 @@ export default function Dashboard({
   profile,
   initialAgencies,
   initialPayments,
+  matrixSummary,
+  teamMembers,
+  matrixAgencySettings,
+  profileAgencySetting,
+  profileAgencyConfigError,
+  teamAccessError,
   loadError,
 }: {
   profile: { fullName: string | null; email: string | null };
   initialAgencies: Agency[];
   initialPayments: Payment[];
+  matrixSummary: MatrixSummary;
+  teamMembers: MatrixTeamMember[];
+  matrixAgencySettings: MatrixAgencySetting[];
+  profileAgencySetting: MatrixAgencySetting | null;
+  profileAgencyConfigError: string | null;
+  teamAccessError: string | null;
   loadError: string | null;
 }) {
   const [role, setRole] = useState<Role>("admin");
   const [agencies, setAgencies] = useState(initialAgencies);
   const [payments, setPayments] = useState(initialPayments);
-  const [employees, setEmployees] = useState<TeamMember[]>([
-    { name: "Lucía Castro", email: "lucia@bahiatravel.com" },
-    { name: "Mateo Ruiz", email: "mateo@bahiatravel.com" },
-  ]);
-  const [modal, setModal] = useState<"agency" | "employee" | null>(null);
+  const [modal, setModal] = useState<"agency" | null>(null);
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
-  const [agencyName, setAgencyName] = useState("Bahía Travel");
-  const [agencyColor, setAgencyColor] = useState("#0e9f83");
-  const [logoName, setLogoName] = useState("");
-  const [employeeName, setEmployeeName] = useState("");
-  const [employeeEmail, setEmployeeEmail] = useState("");
+  const agencyName = "Bahía Travel";
+  const agencyColor = "#0e9f83";
   const [selectedAgencyId, setSelectedAgencyId] = useState(
     initialAgencies[0]?.id ?? "",
   );
@@ -284,6 +294,14 @@ export default function Dashboard({
   const [paymentPending, setPaymentPending] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [activeSection, setActiveSection] = useState("Resumen");
+  const clientOrigin = useSyncExternalStore(
+    subscribeToLocation,
+    getClientOrigin,
+    getServerOrigin,
+  );
+  const configuredAppUrl =
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/+$/, "") ?? "";
+  const appBaseUrl = configuredAppUrl || clientOrigin;
 
   const filteredAgencies = useMemo(
     () => agencies.filter((agency) => agency.name.toLowerCase().includes(query.toLowerCase())),
@@ -293,8 +311,6 @@ export default function Dashboard({
   const selectedAgency = selectableAgencies.find(
     (agency) => agency.id === selectedAgencyId,
   );
-  const totalVolume = agencies.reduce((total, agency) => total + agency.volume, 0);
-  const totalCommission = agencies.reduce((total, agency) => total + agency.volume * agency.commission / 100, 0);
   const paidPayments = payments.filter((payment) => payment.status === "Pagado");
   const pendingPayments = payments.filter((payment) => payment.status === "Pendiente");
   const paidVolume = formatCurrencyTotals(paidPayments, (payment) => payment.amount);
@@ -339,16 +355,6 @@ export default function Dashboard({
     window.setTimeout(() => setNotice(""), 2600);
   }
 
-  function toggleAgency(id: string) {
-    setAgencies((current) => current.map((agency) => agency.id === id ? { ...agency, active: !agency.active } : agency));
-  }
-
-  function toggleMethod(id: string, method: keyof Agency["payments"]) {
-    setAgencies((current) => current.map((agency) =>
-      agency.id === id ? { ...agency, payments: { ...agency.payments, [method]: !agency.payments[method] } } : agency,
-    ));
-  }
-
   function createAgency(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
@@ -368,20 +374,6 @@ export default function Dashboard({
     }]);
     setModal(null);
     showNotice("Agencia creada correctamente");
-  }
-
-  function saveAgencyProfile(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    showNotice("Perfil de agencia actualizado");
-  }
-
-  function createEmployee(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setEmployees((current) => [...current, { name: employeeName.trim(), email: employeeEmail.trim() }]);
-    setModal(null);
-    showNotice(`Invitación enviada a ${employeeEmail}`);
-    setEmployeeName("");
-    setEmployeeEmail("");
   }
 
   async function createPayment(event: FormEvent<HTMLFormElement>) {
@@ -450,12 +442,16 @@ export default function Dashboard({
   }
 
   async function copyWhatsApp(payment: Payment) {
-    if (!payment.whatsappMessage) {
+    const message = getWhatsAppMessage(
+      payment,
+      configuredAppUrl || window.location.origin,
+    );
+    if (!message) {
       showNotice("Este enlace no tiene un mensaje de WhatsApp guardado.");
       return;
     }
     try {
-      await navigator.clipboard.writeText(payment.whatsappMessage);
+      await navigator.clipboard.writeText(message);
       showNotice("Mensaje copiado. Ya puedes pegarlo en WhatsApp");
     } catch {
       showNotice("No se pudo copiar. Revisa los permisos del navegador");
@@ -528,32 +524,27 @@ export default function Dashboard({
             <AdminView
               agencies={filteredAgencies}
               allAgencies={agencies}
-              totalVolume={totalVolume}
-              totalCommission={totalCommission}
               query={query}
               setQuery={setQuery}
               onCreate={() => setModal("agency")}
-              onToggleAgency={toggleAgency}
-              onToggleMethod={toggleMethod}
-              onNotice={showNotice}
               section={activeSection}
               administratorName={administratorName}
+              summary={matrixSummary}
+              teamMembers={teamMembers}
+              teamAccessError={teamAccessError}
+              matrixAgencySettings={matrixAgencySettings}
+              recentPayments={initialPayments}
             />
           ) : role === "owner" ? (
             <OwnerView
               agencyName={agencyName}
-              setAgencyName={setAgencyName}
               agencyColor={agencyColor}
-              setAgencyColor={setAgencyColor}
-              logoName={logoName}
-              setLogoName={setLogoName}
               payments={payments}
-              employees={employees}
               paidVolume={paidVolume}
               pendingVolume={pendingVolume}
               commission={commission}
-              onSave={saveAgencyProfile}
-              onAddEmployee={() => setModal("employee")}
+              profileAgencySetting={profileAgencySetting}
+              profileAgencyConfigError={profileAgencyConfigError}
               section={activeSection}
             />
           ) : (
@@ -585,6 +576,7 @@ export default function Dashboard({
               previewValid={previewValid}
               paymentPending={paymentPending}
               paymentError={paymentError}
+              appBaseUrl={appBaseUrl}
               onCreate={createPayment}
               onCopy={copyWhatsApp}
               section={activeSection}
@@ -608,17 +600,6 @@ export default function Dashboard({
         </Modal>
       )}
 
-      {modal === "employee" && (
-        <Modal title="Invitar a un empleado" subtitle="Recibirá un correo para configurar su acceso a la agencia." onClose={() => setModal(null)}>
-          <form className="modal-form" onSubmit={createEmployee}>
-            <label>Nombre completo<input value={employeeName} onChange={(event) => setEmployeeName(event.target.value)} placeholder="Ej. Lucía Castro" required autoFocus /></label>
-            <label>Correo electrónico<input type="email" value={employeeEmail} onChange={(event) => setEmployeeEmail(event.target.value)} placeholder="lucia@agencia.com" required /></label>
-            <div className="modal-note"><Icon name="users" size={16} />El empleado solo podrá generar links y consultar su estado.</div>
-            <div className="modal-actions"><button className="button-secondary" type="button" onClick={() => setModal(null)}>Cancelar</button><button className="button-primary" type="submit">Enviar invitación <Icon name="arrow" size={15} /></button></div>
-          </form>
-        </Modal>
-      )}
-
       {notice && <div role="status" className="toast"><span className="toast-check"><Icon name="check" size={15} /></span>{notice}</div>}
     </div>
   );
@@ -627,117 +608,317 @@ export default function Dashboard({
 function AdminView({
   agencies,
   allAgencies,
-  totalVolume,
-  totalCommission,
   query,
   setQuery,
   onCreate,
-  onToggleAgency,
-  onToggleMethod,
-  onNotice,
   section,
   administratorName,
+  summary,
+  teamMembers,
+  teamAccessError,
+  matrixAgencySettings,
+  recentPayments,
 }: {
   agencies: Agency[];
   allAgencies: Agency[];
-  totalVolume: number;
-  totalCommission: number;
   query: string;
   setQuery: (value: string) => void;
   onCreate: () => void;
-  onToggleAgency: (id: string) => void;
-  onToggleMethod: (id: string, method: keyof Agency["payments"]) => void;
-  onNotice: (message: string) => void;
   section: string;
   administratorName: string;
+  summary: MatrixSummary;
+  teamMembers: MatrixTeamMember[];
+  teamAccessError: string | null;
+  matrixAgencySettings: MatrixAgencySetting[];
+  recentPayments: Payment[];
+}) {
+  if (section === "Equipo") {
+    return (
+      <MatrixTeamView
+        members={teamMembers}
+        loadError={teamAccessError}
+      />
+    );
+  }
+
+  if (section === "Configuración") {
+    return <MatrixSettingsView agencies={matrixAgencySettings} />;
+  }
+
+  if (section === "Agencias") {
+    return (
+      <AgencyManagementView
+        agencies={agencies}
+        allAgencies={allAgencies}
+        summary={summary}
+        query={query}
+        setQuery={setQuery}
+        onCreate={onCreate}
+      />
+    );
+  }
+
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Hola, {administratorName.split(/\s+/)[0]} <span className="heading-wave">✳</span></h1><p>Actividad real consultada desde Supabase y limitada por tus permisos.</p></div>
+      </div>
+      <div className="stats-grid stats-four">
+        <StatCard label="Agencias" value={String(summary.agencyCount)} note="Registros visibles por RLS" icon="building" />
+        <StatCard label="Links" value={String(summary.linkCount)} note="Todos los estados" icon="link" tone="lavender" />
+        <StatCard label="Pendientes" value={String(summary.pendingCount)} note="Links por cobrar" icon="clock" tone="peach" />
+        <StatCard label="Pagados" value={String(summary.paidCount)} note="Links cobrados" icon="check" />
+      </div>
+
+      <section className="currency-summary-grid" aria-label="Totales separados por moneda">
+        {(["USD", "DOP", "EUR"] as PaymentCurrency[]).map((currency) => {
+          const totals = summary.currencies[currency];
+          return (
+            <article className="panel currency-summary-card" key={currency}>
+              <div className="currency-summary-heading">
+                <h2>{currency}{currency === "EUR" ? " · €" : currency === "USD" ? " · US$" : " · RD$"}</h2>
+                <span>Resumen por moneda</span>
+              </div>
+              <dl>
+                <div><dt>Pendiente ({totals.pendingCount})</dt><dd>{formatPaymentCurrency(totals.pendingAmount, currency)}</dd></div>
+                <div><dt>Pagado ({totals.paidCount})</dt><dd>{formatPaymentCurrency(totals.paidAmount, currency)}</dd></div>
+                <div><dt>Comisión IntegratPay</dt><dd>{formatPaymentCurrency(totals.commissionAmount, currency)}</dd></div>
+                <div><dt>Neto para agencias</dt><dd>{formatPaymentCurrency(totals.netAgencyAmount, currency)}</dd></div>
+              </dl>
+              <p>Comisión y neto sumados de enlaces pagados.</p>
+            </article>
+          );
+        })}
+      </section>
+
+      <section className="panel matrix-recent-panel">
+        <div className="panel-header">
+          <div><h2>Actividad reciente <span className="count-pill">{Math.min(recentPayments.length, 6)}</span></h2><p>Últimos enlaces consultados, según las políticas RLS.</p></div>
+        </div>
+        {recentPayments.length ? (
+          <div className="matrix-recent-list">
+            {recentPayments.slice(0, 6).map((payment) => (
+              <div className="matrix-recent-row" key={payment.id}>
+                <span className="reservation-icon"><Icon name="link" size={15} /></span>
+                <span className="matrix-recent-description"><strong>{payment.tourist}</strong><small>{payment.reservation} · {payment.date}</small></span>
+                <span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}>{payment.status}</span>
+                <strong className="matrix-recent-amount">{formatPaymentCurrency(payment.amount, payment.currency)}</strong>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="matrix-empty-state">Todavía no hay enlaces visibles para esta cuenta.</p>
+        )}
+      </section>
+    </>
+  );
+}
+
+function AgencyManagementView({
+  agencies,
+  allAgencies,
+  summary,
+  query,
+  setQuery,
+  onCreate,
+}: {
+  agencies: Agency[];
+  allAgencies: Agency[];
+  summary: MatrixSummary;
+  query: string;
+  setQuery: (value: string) => void;
+  onCreate: () => void;
 }) {
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>{section === "Agencias" ? "Tus agencias" : section === "Equipo" ? "Equipo matriz" : section === "Configuración" ? "Configuración" : `Buenos días, ${administratorName.split(/\s+/)[0]}`} <span className="heading-wave">✳</span></h1><p>Este es el resumen de actividad de tu plataforma.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Agencias registradas</h1><p>Agencias activas visibles bajo la sesión actual.</p></div>
         <button className="button-primary" type="button" onClick={onCreate}><Icon name="plus" size={17} />Crear agencia</button>
       </div>
-      <div className="stats-grid stats-three">
-        <StatCard label="Volumen procesado" value={formatCurrency(totalVolume)} note="En todas las agencias" icon="arrow" />
-        <StatCard label="Comisión acumulada" value={formatCurrency(totalCommission)} note="1.5% del volumen cobrado" icon="receipt" tone="lavender" />
-        <StatCard label="Agencias activas" value={`${allAgencies.filter((agency) => agency.active).length} / ${allAgencies.length}`} note="Espacios de trabajo" icon="building" tone="peach" />
-      </div>
-
       <section className="panel agency-panel">
         <div className="panel-header">
-          <div><h2>Agencias registradas <span className="count-pill">{allAgencies.length}</span></h2><p>Administra accesos, métodos de pago y comisiones.</p></div>
+          <div><h2>Agencias activas <span className="count-pill">{allAgencies.length}</span></h2><p>Comisiones y volúmenes separados por moneda.</p></div>
           <div className="panel-tools">
             <label className="search-box"><Icon name="search" size={16} /><input aria-label="Buscar agencia" placeholder="Buscar agencia..." value={query} onChange={(event) => setQuery(event.target.value)} />{query && <button type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery("")}><Icon name="close" size={14} /></button>}</label>
-            <button className="filter-button" type="button" onClick={() => onNotice("Mostrando agencias activas e inactivas")}><span className="filter-dot" />Todas <Icon name="chevron" size={14} /></button>
           </div>
         </div>
         <div className="agency-table-wrap">
           <table className="agency-table">
-            <thead><tr><th>AGENCIA</th><th>VOLUMEN COBRADO</th><th>COMISIÓN 1.5%</th><th>MÉTODOS DE PAGO</th><th>ESTADO</th><th /></tr></thead>
+            <thead><tr><th>AGENCIA</th><th>VOLUMEN PAGADO POR MONEDA</th><th>COMISIÓN POR MONEDA</th><th>ESTADO</th></tr></thead>
             <tbody>
-              {agencies.map((agency) => (
-                <tr key={agency.id}>
-                  <td><div className="agency-cell"><Avatar initials={agency.initials} color={agency.color} /><span><strong>{agency.name}</strong><small>{agency.id}</small></span></div></td>
-                  <td className="money-cell">{formatCurrency(agency.volume)}</td>
-                  <td className="commission-cell">{formatCurrency(agency.volume * agency.commission / 100)}</td>
-                  <td><div className="payment-methods">
-                    <button type="button" className={`method-chip tilopay ${agency.payments.tilopay ? "method-enabled" : ""}`} onClick={() => onToggleMethod(agency.id, "tilopay")}><span className="method-dot" />Tilopay</button>
-                    <button type="button" className={`method-chip ${agency.payments.wetravel ? "method-enabled" : ""}`} onClick={() => onToggleMethod(agency.id, "wetravel")}>WeTravel</button>
-                    <button type="button" className={`method-chip ${agency.payments.binance ? "method-enabled" : ""}`} onClick={() => onToggleMethod(agency.id, "binance")}>Binance Pay</button>
-                  </div></td>
-                  <td><div className="status-control"><Toggle checked={agency.active} onChange={() => onToggleAgency(agency.id)} label={`${agency.active ? "Suspender" : "Activar"} ${agency.name}`} /><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></div></td>
-                  <td><button className="table-more" type="button" aria-label={`Más opciones para ${agency.name}`} onClick={() => onNotice(`Opciones de ${agency.name}`)}><Icon name="more" /></button></td>
-                </tr>
-              ))}
-              {agencies.length === 0 && <tr><td className="empty-table" colSpan={6}>No encontramos agencias con ese nombre.</td></tr>}
+              {agencies.map((agency) => {
+                const paidByCurrency = summary.paidByAgency[agency.id] ?? {};
+                const paidAmounts = (["USD", "DOP", "EUR"] as PaymentCurrency[])
+                  .filter((currency) => (paidByCurrency[currency]?.amount ?? 0) > 0)
+                  .map((currency) => formatPaymentCurrency(paidByCurrency[currency]?.amount ?? 0, currency));
+                const commissions = (["USD", "DOP", "EUR"] as PaymentCurrency[])
+                  .filter((currency) => (paidByCurrency[currency]?.commission ?? 0) > 0)
+                  .map((currency) => formatPaymentCurrency(paidByCurrency[currency]?.commission ?? 0, currency));
+                return (
+                  <tr key={agency.id}>
+                    <td><div className="agency-cell"><Avatar initials={agency.initials} color={agency.color} /><span><strong>{agency.name}</strong><small>{agency.commission}% de comisión</small></span></div></td>
+                    <td className="money-cell">{paidAmounts.length ? paidAmounts.join(" · ") : "—"}</td>
+                    <td className="commission-cell">{commissions.length ? commissions.join(" · ") : "—"}</td>
+                    <td><span className="active-text">Activa</span></td>
+                  </tr>
+                );
+              })}
+              {agencies.length === 0 && <tr><td className="empty-table" colSpan={4}>No hay agencias activas visibles en esta sesión.</td></tr>}
             </tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Mostrando <strong>{agencies.length}</strong> de <strong>{allAgencies.length}</strong> agencias</span><div className="pagination"><button disabled aria-label="Página anterior">‹</button><button className="current-page">1</button><button disabled aria-label="Página siguiente">›</button></div></div>
+        <div className="table-footer"><span>Mostrando <strong>{agencies.length}</strong> de <strong>{allAgencies.length}</strong> agencias activas</span></div>
       </section>
-      <div className="bottom-grid">
-        <section className="panel activity-panel"><div className="panel-header compact"><div><h2>Actividad reciente</h2><p>Últimos movimientos en la matriz.</p></div><button className="text-link" type="button" onClick={() => onNotice("Mostrando toda la actividad")}>Ver todo <Icon name="arrow" size={14} /></button></div>
-          <div className="activity-row"><span className="activity-icon mint"><Icon name="check" size={17} /></span><span><strong>Pago recibido</strong><small>Bahía Travel · hace 12 min</small></span><strong className="activity-amount">+$245</strong></div>
-          <div className="activity-row"><span className="activity-icon lavender"><Icon name="building" size={17} /></span><span><strong>Nueva reserva</strong><small>Pura Vida Adventures · hace 48 min</small></span><strong className="activity-amount">+$380</strong></div>
-          <div className="activity-row"><span className="activity-icon peach"><Icon name="users" size={17} /></span><span><strong>Agencia activada</strong><small>Caribe Shuttle · ayer</small></span><strong className="activity-amount">—</strong></div>
-        </section>
-        <section className="tip-card"><div className="tip-spark"><Icon name="spark" size={19} /></div><span className="tip-label">INTEGRATPAY TIP</span><h3>Todo en un solo lugar.</h3><p>Revisa los métodos de pago y el estado de cada agencia para mantener tu operación al día.</p><button type="button" onClick={() => onNotice("Pronto encontrarás más recursos")}>Explorar recursos <Icon name="arrow" size={14} /></button><div className="tip-orbit orbit-one" /><div className="tip-orbit orbit-two" /></section>
+      <p className="matrix-readonly-note">Los estados y métodos de pago no se pueden editar desde esta vista: no se confirmó un permiso de escritura seguro para esos campos.</p>
+    </>
+  );
+}
+
+function MatrixTeamView({
+  members,
+  loadError,
+}: {
+  members: MatrixTeamMember[];
+  loadError: string | null;
+}) {
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Equipo matriz</h1><p>Perfiles visibles con la sesión actual y sujetos a RLS.</p></div>
+        <button className="button-secondary" type="button" disabled>Invitar miembro (próximamente)</button>
       </div>
+      {loadError && <p className="data-load-error" role="alert">No se pudo consultar el equipo: {loadError}</p>}
+      <section className="panel agency-panel">
+        <div className="panel-header"><div><h2>Perfiles visibles <span className="count-pill">{members.length}</span></h2><p>No se omiten ni se simulan perfiles si RLS no permite leerlos.</p></div></div>
+        <div className="agency-table-wrap">
+          <table className="agency-table matrix-team-table">
+            <thead><tr><th>MIEMBRO</th><th>CORREO</th><th>ROL</th><th>AGENCIA</th><th>ESTADO</th></tr></thead>
+            <tbody>
+              {members.map((member) => (
+                <tr key={member.id}>
+                  <td className="matrix-team-name">{member.fullName?.trim() || "Nombre no registrado"}</td>
+                  <td>{member.email || "No registrado"}</td>
+                  <td>{matrixRoleLabel(member.role)}</td>
+                  <td>{member.agencyName || "Agencia no disponible por RLS"}</td>
+                  <td><span className={member.active ? "active-text" : "inactive-text"}>{member.active ? "Activo" : "Inactivo"}</span></td>
+                </tr>
+              ))}
+              {!members.length && !loadError && <tr><td className="empty-table" colSpan={5}>No hay perfiles adicionales visibles mediante las políticas actuales.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <p className="matrix-readonly-note">Perfiles y agencias se consultan con la sesión SSR y RLS. Si la agencia asignada no es visible, no se revela su identificador. Las invitaciones requieren un endpoint seguro y no se simulan.</p>
+    </>
+  );
+}
+
+function matrixRoleLabel(role: string) {
+  if (role === "matrix_admin") return "Administrador Matriz";
+  if (role === "agency_owner") return "Dueño de Agencia";
+  if (role === "agency_employee") return "Empleado de Agencia";
+  return role;
+}
+
+function MatrixSettingsView({ agencies }: { agencies: MatrixAgencySetting[] }) {
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Configuración</h1><p>Datos actuales de la plataforma, en modo de solo lectura.</p></div>
+      </div>
+      <section className="stats-grid stats-three matrix-platform-grid">
+        <article className="panel matrix-platform-card"><span>PLATAFORMA</span><strong>IntegratPay</strong><small>Matriz IntegratCore</small></article>
+        <article className="panel matrix-platform-card"><span>MONEDAS EN LA APLICACIÓN</span><strong>USD · DOP · EUR (€)</strong><small>EUR requiere ampliar el CHECK de currency en Supabase</small></article>
+        <article className="panel matrix-platform-card"><span>PASARELA CON TARJETA</span><strong>Próximamente</strong><small>No se procesa ningún pago desde esta vista</small></article>
+      </section>
+      <section className="panel agency-panel">
+        <div className="panel-header"><div><h2>Configuración por agencia <span className="count-pill">{agencies.length}</span></h2><p>Comisión y estado leídos de public.agencies.</p></div></div>
+        <div className="agency-table-wrap">
+          <table className="agency-table">
+            <thead><tr><th>AGENCIA</th><th>COMISIÓN ACTUAL</th><th>ESTADO</th><th>EDICIÓN</th></tr></thead>
+            <tbody>
+              {agencies.map((agency) => (
+                <tr key={agency.id}>
+                  <td className="matrix-team-name">{agency.name}</td>
+                  <td>{agency.commission.toFixed(2)}%</td>
+                  <td><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></td>
+                  <td><span className="readonly-tag">Solo lectura</span></td>
+                </tr>
+              ))}
+              {!agencies.length && <tr><td className="empty-table" colSpan={4}>No hay agencias visibles o no se pudieron cargar.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <p className="matrix-readonly-note">Los campos se consultan desde Supabase. No se ofrece edición porque no hay un permiso UPDATE confirmado por el RLS disponible en el proyecto.</p>
+    </>
+  );
+}
+
+function OwnerAgencySettingsView({
+  agency,
+  loadError,
+}: {
+  agency: MatrixAgencySetting | null;
+  loadError: string | null;
+}) {
+  if (!agency) {
+    return (
+      <section className="panel owner-settings-unavailable">
+        <div className="eyebrow"><span className="eyebrow-dot" />CONFIGURACIÓN DE AGENCIA</div>
+        <h1>{loadError ? "No se pudo consultar la agencia" : "El perfil no tiene una agencia asignada"}</h1>
+        <p>{loadError ?? "No se muestran datos de otras agencias. La agencia propia solo aparecerá cuando el perfil tenga un agency_id visible bajo RLS."}</p>
+      </section>
+    );
+  }
+
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />CONFIGURACIÓN DE AGENCIA</div><h1>{agency.name}</h1><p>Datos de tu agencia consultados bajo tu sesión y las políticas RLS.</p></div>
+      </div>
+      <section className="panel owner-settings-card">
+        <dl>
+          <div><dt>Nombre comercial</dt><dd>{agency.name}</dd></div>
+          <div><dt>Comisión de plataforma</dt><dd>{agency.commission.toFixed(2)}%</dd></div>
+          <div><dt>Estado</dt><dd><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></dd></div>
+        </dl>
+        <p className="matrix-readonly-note">Solo lectura. No se modifican datos porque el permiso UPDATE no está confirmado.</p>
+      </section>
     </>
   );
 }
 
 function OwnerView({
   agencyName,
-  setAgencyName,
   agencyColor,
-  setAgencyColor,
-  logoName,
-  setLogoName,
   payments,
-  employees,
   paidVolume,
   pendingVolume,
   commission,
-  onSave,
-  onAddEmployee,
+  profileAgencySetting,
+  profileAgencyConfigError,
   section,
 }: {
   agencyName: string;
-  setAgencyName: (value: string) => void;
   agencyColor: string;
-  setAgencyColor: (value: string) => void;
-  logoName: string;
-  setLogoName: (value: string) => void;
   payments: Payment[];
-  employees: TeamMember[];
   paidVolume: string;
   pendingVolume: string;
   commission: string;
-  onSave: (event: FormEvent<HTMLFormElement>) => void;
-  onAddEmployee: () => void;
+  profileAgencySetting: MatrixAgencySetting | null;
+  profileAgencyConfigError: string | null;
   section: string;
 }) {
+  if (section === "Configuración") {
+    return (
+      <OwnerAgencySettingsView
+        agency={profileAgencySetting}
+        loadError={profileAgencyConfigError}
+      />
+    );
+  }
+
   return (
     <>
       <div className="page-heading">
@@ -752,18 +933,17 @@ function OwnerView({
       <div className="owner-grid">
         <section className="panel brand-panel">
           <div className="panel-header"><div><h2>Identidad de tu agencia</h2><p>Personaliza cómo te ven tus clientes.</p></div><span className="settings-badge"><Icon name="settings" size={16} /></span></div>
-          <form className="profile-form" onSubmit={onSave}>
-            <label className="logo-upload">Logo de agencia<span className="logo-dropzone"><Avatar initials={agencyName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()} color={agencyColor} /><span><strong>{logoName || "Sube el logo de tu agencia"}</strong><small>PNG o JPG, recomendado 256 × 256 px</small></span><span className="upload-button"><Icon name="upload" size={15} />Subir<input type="file" accept="image/png,image/jpeg" onChange={(event) => setLogoName(event.target.files?.[0]?.name || "")} /></span></span></label>
-            <label>Nombre comercial<input value={agencyName} onChange={(event) => setAgencyName(event.target.value)} required /></label>
-            <label>Color principal<span className="brand-color-field"><input type="color" value={agencyColor} onChange={(event) => setAgencyColor(event.target.value)} /><span className="color-hex">{agencyColor.toUpperCase()}</span><span className="color-preview" style={{ backgroundColor: agencyColor }} /></span></label>
-            <div className="profile-form-footer"><span>Los cambios se aplican a tus links.</span><button className="button-primary" type="submit">Guardar cambios</button></div>
-          </form>
+          <div className="profile-form">
+            <label className="logo-upload">Logo de agencia<span className="logo-dropzone"><Avatar initials={agencyName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()} color={agencyColor} /><span><strong>Logo no configurado</strong><small>No hay una columna de logo confirmada en el esquema.</small></span></span></label>
+            <label>Nombre comercial<input value={agencyName} readOnly /></label>
+            <label>Color principal<span className="brand-color-field"><input type="color" value={agencyColor} disabled /><span className="color-hex">{agencyColor.toUpperCase()}</span><span className="color-preview" style={{ backgroundColor: agencyColor }} /></span></label>
+            <div className="profile-form-footer"><span>Solo lectura: no hay permiso UPDATE confirmado.</span><button className="button-secondary" type="button" disabled>Edición no habilitada</button></div>
+          </div>
         </section>
         <section className="panel team-panel">
-          <div className="panel-header"><div><h2>Tu equipo</h2><p>Personas con acceso a tu agencia.</p></div><button className="icon-button" type="button" aria-label="Agregar empleado" onClick={onAddEmployee}><Icon name="plus" /></button></div>
-          <div className="team-member"><span className="profile-avatar owner-avatar">AR</span><span><strong>Andrés Rojas</strong><small>Propietario · Tú</small></span><span className="you-badge">TÚ</span></div>
-          {employees.map((employee, index) => <div className="team-member" key={employee.email}><span className={`profile-avatar ${index % 2 === 0 ? "employee-avatar" : "employee-avatar-two"}`}>{employee.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span><span><strong>{employee.name}</strong><small>{employee.email}</small></span><span className="member-status"><span />Activo</span></div>)}
-          <button className="invite-button" type="button" onClick={onAddEmployee}><Icon name="plus" size={16} />Invitar a un empleado</button>
+          <div className="panel-header"><div><h2>Tu equipo</h2><p>La gestión de miembros aún no está habilitada.</p></div></div>
+          <p className="matrix-empty-state">No se muestran perfiles de ejemplo. Las invitaciones requieren un endpoint seguro de servidor.</p>
+          <button className="invite-button" type="button" disabled>Invitar miembro (próximamente)</button>
         </section>
       </div>
       <section className="panel owner-transactions">
@@ -821,6 +1001,7 @@ function EmployeeView({
   previewValid,
   paymentPending,
   paymentError,
+  appBaseUrl,
   onCreate,
   onCopy,
   section,
@@ -852,6 +1033,7 @@ function EmployeeView({
   previewValid: boolean;
   paymentPending: boolean;
   paymentError: string;
+  appBaseUrl: string;
   onCreate: (event: FormEvent<HTMLFormElement>) => void | Promise<void>;
   onCopy: (payment: Payment) => void;
   section: string;
@@ -937,8 +1119,9 @@ function EmployeeView({
                   onChange={(event) => setCurrency(event.target.value as PaymentCurrency)}
                   disabled={paymentPending}
                 >
-                  <option value="USD">USD</option>
-                  <option value="DOP">DOP</option>
+                  <option value="USD">USD · US$</option>
+                  <option value="DOP">DOP · RD$</option>
+                  <option value="EUR">EUR · €</option>
                 </select>
               </label>
               <label htmlFor="payment-amount">Importe
@@ -955,6 +1138,12 @@ function EmployeeView({
                 />
               </label>
             </div>
+            {currency === "EUR" && (
+              <p className="payment-warning">
+                Antes de guardar enlaces en EUR, asegúrate de habilitar EUR en
+                la restricción CHECK de currency en Supabase.
+              </p>
+            )}
             <label htmlFor="payment-expires">Vencimiento <span>(opcional)</span>
               <input
                 id="payment-expires"
@@ -1017,16 +1206,35 @@ function EmployeeView({
         <div className="agency-table-wrap">
           <table className="agency-table links-table">
             <thead><tr><th>DETALLE DEL COBRO</th><th>MONTO</th><th>ESTADO</th><th>FECHA</th><th>MENSAJE</th></tr></thead>
-            <tbody>{payments.map((payment) => <tr key={payment.id}>
-              <td><div className="reservation-cell"><span className="reservation-icon"><Icon name="link" size={15} /></span><span><strong>{payment.tourist}</strong><small>{payment.reservation}</small><small className="payment-link-preview">{payment.link}</small></span></div></td>
-              <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
-              <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
-              <td className="date-cell">{payment.date}</td>
-              <td><button className="copy-message-button" type="button" onClick={() => onCopy(payment)}><Icon name="copy" size={14} />Copiar para WhatsApp</button></td>
-            </tr>)}</tbody>
+            <tbody>{payments.map((payment) => {
+              const whatsappHref = getWhatsAppHref(payment, appBaseUrl);
+              return (
+                <tr key={payment.id}>
+                  <td><div className="reservation-cell"><span className="reservation-icon"><Icon name="link" size={15} /></span><span><strong>{payment.tourist}</strong><small>{payment.reservation}</small><small className="payment-link-preview">{payment.link}</small></span></div></td>
+                  <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
+                  <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
+                  <td className="date-cell">{payment.date}</td>
+                  <td>
+                    <div className="message-actions">
+                      <button className="copy-message-button" type="button" onClick={() => onCopy(payment)}><Icon name="copy" size={14} />Copiar para WhatsApp</button>
+                      {whatsappHref && (
+                        <a
+                          className="whatsapp-send-button"
+                          href={whatsappHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Enviar por WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}</tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Monedas disponibles: <strong>USD y DOP</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>
+        <div className="table-footer"><span>Monedas disponibles: <strong>USD, DOP y EUR (€)</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>
       </section>
       <p className="employee-footnote"><Icon name="check" size={14} />No tienes acceso a la configuración ni a los totales de la agencia.</p>
     </>
