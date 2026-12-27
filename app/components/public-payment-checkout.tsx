@@ -15,7 +15,8 @@ const policyText: Record<
     accept: string;
     acceptToPay: string;
     cardPayment: string;
-    preparing: string;
+    westernUnionPayment: string;
+    westernUnionInstructions: string;
     unavailable: string;
   }
 > = {
@@ -29,8 +30,9 @@ const policyText: Record<
     accept: "Acepto la política de cancelación del traslado",
     acceptToPay: "Acepta la política para habilitar el botón de pago.",
     cardPayment: "Pagar con tarjeta",
-    preparing:
-      "Link de pago en preparación. Solicita el enlace actualizado a la agencia.",
+    westernUnionPayment: "Pagar con Western Union",
+    westernUnionInstructions:
+      "Envía el pago con los datos que te proporcionará la agencia y comparte el comprobante por WhatsApp.",
     unavailable: "Este enlace ya no está disponible para pagos.",
   },
   en: {
@@ -43,8 +45,9 @@ const policyText: Record<
     accept: "I accept the transfer cancellation policy",
     acceptToPay: "Accept the policy to enable the payment button.",
     cardPayment: "Pay by card",
-    preparing:
-      "Payment link in preparation. Request an updated link from the agency.",
+    westernUnionPayment: "Pay with Western Union",
+    westernUnionInstructions:
+      "Send the payment using the details provided by the agency and share the receipt via WhatsApp.",
     unavailable: "This link is no longer available for payments.",
   },
   it: {
@@ -57,8 +60,9 @@ const policyText: Record<
     accept: "Accetto la politica di cancellazione del trasferimento",
     acceptToPay: "Accetta la politica per abilitare il pulsante di pagamento.",
     cardPayment: "Paga con carta",
-    preparing:
-      "Link di pagamento in preparazione. Richiedi un link aggiornato all'agenzia.",
+    westernUnionPayment: "Paga con Western Union",
+    westernUnionInstructions:
+      "Invia il pagamento con i dati forniti dall'agenzia e condividi la ricevuta tramite WhatsApp.",
     unavailable: "Questo link non è più disponibile per i pagamenti.",
   },
 };
@@ -121,7 +125,7 @@ export default function PublicPaymentCheckout({
       >
         {!canPay ? (
           <p className="public-payment-state">{copy.unavailable}</p>
-        ) : cardMethod ? (
+        ) : (
           <>
             {!accepted && (
               <p className="public-payment-accept-required" role="status">
@@ -138,7 +142,7 @@ export default function PublicPaymentCheckout({
               />
               <span>{copy.accept}</span>
             </label>
-            {accepted ? (
+            {cardMethod && accepted ? (
               <a
                 className="public-payment-primary"
                 href={cardMethod.href ?? undefined}
@@ -148,7 +152,7 @@ export default function PublicPaymentCheckout({
                 <strong>{copy.cardPayment}</strong>
                 <small>{cardMethod.name}</small>
               </a>
-            ) : (
+            ) : cardMethod ? (
               <button
                 className="public-payment-primary"
                 type="button"
@@ -158,10 +162,31 @@ export default function PublicPaymentCheckout({
                 <strong>{copy.cardPayment}</strong>
                 <small>{cardMethod.name}</small>
               </button>
+            ) : accepted ? (
+              <a
+                className="public-payment-primary"
+                href="https://www.westernunion.com/us/en/web/send-money/start"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <strong>{copy.westernUnionPayment}</strong>
+              </a>
+            ) : (
+              <button
+                className="public-payment-primary"
+                type="button"
+                disabled
+                aria-disabled="true"
+              >
+                <strong>{copy.westernUnionPayment}</strong>
+              </button>
+            )}
+            {!cardMethod && (
+              <p className="public-payment-instructions">
+                {copy.westernUnionInstructions}
+              </p>
             )}
           </>
-        ) : (
-          <p className="public-payment-state">{copy.preparing}</p>
         )}
       </section>
     </>

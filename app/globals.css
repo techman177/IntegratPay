@@ -520,6 +520,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .public-payment-primary strong { font-size: 12px; font-weight: 700; }
 .public-payment-primary small { color: #e4f3ef; font-size: 9px; }
 .public-payment-primary:disabled { border-color: #aabeb8; color: #fff; background: #aabeb8; cursor: not-allowed; }
+.public-payment-instructions { margin: 0; color: #71817c; font-size: 9px; line-height: 1.5; text-align: center; }
 .public-payment-secondary { justify-self: center; min-height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; padding: 5px 8px; color: #71827c; background: transparent; font: inherit; font-size: 9px; line-height: 1.45; text-align: center; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .public-payment-secondary:hover:not(:disabled) { color: #376e5f; background: #f5f9f7; }
 .public-payment-secondary:disabled { color: #9aa6a2; cursor: not-allowed; }
