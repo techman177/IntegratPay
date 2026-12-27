@@ -514,17 +514,16 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .public-payment-details > div { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 13px 1px; border-bottom: 1px solid #edf1ef; }
 .public-payment-details dt { color: #83908c; font-size: 10px; }
 .public-payment-details dd { margin: 0; color: #3e5550; font-size: 10px; font-weight: 650; text-align: right; overflow-wrap: anywhere; }
-.public-payment-methods { display: grid; gap: 8px; margin-top: 20px; }
-.public-payment-methods h2 { margin: 0 0 3px; color: #334e48; font-size: 13px; font-weight: 650; }
-.public-payment-method { min-height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #e5ece8; border-radius: 8px; color: #586d67; background: #f9fbfa; text-decoration: none; }
-.public-payment-method > span { display: grid; gap: 4px; }
-.public-payment-method > span strong { color: #536963; font-size: 11px; font-weight: 650; }
-.public-payment-method > span small, .public-method-coming-soon { color: #95a19d; font-size: 9px; }
-.public-payment-method > code { color: #385c53; font-size: 10px; overflow-wrap: anywhere; }
-.public-payment-method-enabled { border-color: #cde7dc; color: #137b67; background: #f3faf6; }
-.public-payment-method-enabled > span strong { color: #137b67; }
-.public-payment-method-enabled:hover { border-color: #9cd1bd; background: #edf8f2; }
-.public-payment-method[aria-disabled="true"] { cursor: not-allowed; }
+.public-payment-actions { display: grid; gap: 9px; margin-top: 18px; }
+.public-payment-primary { width: 100%; min-height: 50px; display: grid; align-content: center; justify-items: center; gap: 4px; border: 1px solid #12836e; border-radius: 8px; padding: 9px 14px; color: #fff; background: #12836e; text-align: center; text-decoration: none; cursor: pointer; }
+.public-payment-primary:hover:not(:disabled) { border-color: #0d6e5d; background: #0d6e5d; }
+.public-payment-primary strong { font-size: 12px; font-weight: 700; }
+.public-payment-primary small { color: #e4f3ef; font-size: 9px; }
+.public-payment-primary:disabled { border-color: #aabeb8; color: #fff; background: #aabeb8; cursor: not-allowed; }
+.public-payment-secondary { justify-self: center; min-height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; padding: 5px 8px; color: #71827c; background: transparent; font: inherit; font-size: 9px; line-height: 1.45; text-align: center; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.public-payment-secondary:hover:not(:disabled) { color: #376e5f; background: #f5f9f7; }
+.public-payment-secondary:disabled { color: #9aa6a2; cursor: not-allowed; }
+.public-payment-state { margin: 0; padding: 13px; border: 1px solid #e5ece8; border-radius: 8px; color: #71817c; background: #f8faf9; font-size: 11px; text-align: center; }
 .public-cancellation-policy { display: grid; gap: 9px; margin-top: 18px; padding: 13px; border: 1px solid #e5ece8; border-radius: 9px; background: #fbfcfb; }
 .public-cancellation-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .public-cancellation-heading h2 { margin: 0; color: #334e48; font-size: 12px; font-weight: 700; }
@@ -535,8 +534,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .public-policy-accept { display: flex; align-items: flex-start; gap: 8px; padding-top: 9px; border-top: 1px solid #edf1ef; color: #36554c; font-size: 10px; font-weight: 650; line-height: 1.45; cursor: pointer; }
 .public-policy-accept input { flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: #137b67; }
 .public-payment-accept-required { margin: 0; color: #8a7552; font-size: 9px; line-height: 1.4; }
-.public-payment-method[aria-disabled="true"] { color: #82918c; background: #f6f8f7; }
-.public-payment-method[aria-disabled="true"] > span strong { color: #7c8b86; }
 .public-status { display: inline-flex; align-items: center; border-radius: 20px; padding: 5px 9px; color: #9a6d2f; background: #fff7e9; font-size: 9px; }
 .public-status-paid { color: #28785f; background: #eaf7f0; }
 .public-status-cancelled, .public-status-expired { color: #9c5549; background: #fff0ed; }

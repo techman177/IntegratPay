@@ -214,15 +214,18 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
         <div className="public-payment-heading">
           <span>Hola, {record.customer_name}</span>
           <h1>Detalle de tu pago</h1>
-          {record.description && <p>{record.description}</p>}
         </div>
         <div className="public-payment-amount">
-          <small>MONTO A PAGAR</small>
+          <small>TOTAL A PAGAR</small>
           <strong>{formatCurrencyAmount(record.amount, record.currency)}</strong>
         </div>
         <dl className="public-payment-details">
           <div>
-            <dt>Código de referencia</dt>
+            <dt>Concepto</dt>
+            <dd>{record.description?.trim() || "Servicio de traslado"}</dd>
+          </div>
+          <div>
+            <dt>Referencia</dt>
             <dd>{record.reservation_code}</dd>
           </div>
           <div>
@@ -234,10 +237,10 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
             </dd>
           </div>
         </dl>
-        <PublicPaymentCheckout methods={paymentMethods} />
-        <p className="public-payment-note">
-          Si una opción aparece como próximamente, solicita ayuda a la agencia.
-        </p>
+        <PublicPaymentCheckout
+          methods={paymentMethods}
+          canPay={record.status === "pending"}
+        />
         <p className="public-payment-footer">Pagos seguros con IntegratPay</p>
       </article>
     </main>

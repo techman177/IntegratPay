@@ -14,6 +14,9 @@ const policyText: Record<
     contact: string;
     accept: string;
     acceptToPay: string;
+    cardPayment: string;
+    preparing: string;
+    unavailable: string;
   }
 > = {
   es: {
@@ -24,7 +27,11 @@ const policyText: Record<
     contact:
       "Para cambios de vuelo o retrasos, contacta directamente a la agencia con los datos que te proporcionó.",
     accept: "Acepto la política de cancelación del traslado",
-    acceptToPay: "Acepta la política para habilitar las opciones de pago.",
+    acceptToPay: "Acepta la política para habilitar el botón de pago.",
+    cardPayment: "Pagar con tarjeta",
+    preparing:
+      "Link de pago en preparación. Solicita el enlace actualizado a la agencia.",
+    unavailable: "Este enlace ya no está disponible para pagos.",
   },
   en: {
     title: "Cancellation policy",
@@ -34,7 +41,11 @@ const policyText: Record<
     contact:
       "For flight changes or delays, contact the agency directly using the details it provided.",
     accept: "I accept the transfer cancellation policy",
-    acceptToPay: "Accept the policy to enable the payment options.",
+    acceptToPay: "Accept the policy to enable the payment button.",
+    cardPayment: "Pay by card",
+    preparing:
+      "Payment link in preparation. Request an updated link from the agency.",
+    unavailable: "This link is no longer available for payments.",
   },
   it: {
     title: "Politica di cancellazione",
@@ -44,18 +55,34 @@ const policyText: Record<
     contact:
       "Per modifiche del volo o ritardi, contatta direttamente l'agenzia usando i recapiti che ti ha fornito.",
     accept: "Accetto la politica di cancellazione del trasferimento",
-    acceptToPay: "Accetta la politica per abilitare le opzioni di pagamento.",
+    acceptToPay: "Accetta la politica per abilitare il pulsante di pagamento.",
+    cardPayment: "Paga con carta",
+    preparing:
+      "Link di pagamento in preparazione. Richiedi un link aggiornato all'agenzia.",
+    unavailable: "Questo link non è più disponibile per i pagamenti.",
   },
 };
 
 export default function PublicPaymentCheckout({
   methods,
+  canPay,
 }: {
   methods: PublicPaymentMethod[];
+  canPay: boolean;
 }) {
   const [language, setLanguage] = useState<PolicyLanguage>("es");
   const [accepted, setAccepted] = useState(false);
   const copy = policyText[language] ?? policyText.es;
+  const cardMethod = canPay
+    ? methods.find(
+        (method) =>
+          method.enabled &&
+          method.href?.startsWith("https://") &&
+          (method.id === "wetravel" ||
+            method.id === "handypay" ||
+            method.id === "pagadito"),
+      )
+    : undefined;
 
   return (
     <>
@@ -75,9 +102,7 @@ export default function PublicPaymentCheckout({
               value={language}
               onChange={(event) => {
                 const value = event.target.value;
-                setLanguage(
-                  value === "en" || value === "it" ? value : "es",
-                );
+                setLanguage(value === "en" || value === "it" ? value : "es");
               }}
             >
               <option value="es">ES</option>
@@ -88,68 +113,56 @@ export default function PublicPaymentCheckout({
         </div>
         <p>{copy.policy}</p>
         <p className="public-policy-contact">{copy.contact}</p>
-        <label className="public-policy-accept">
-          <input
-            type="checkbox"
-            checked={accepted}
-            required
-            aria-required="true"
-            onChange={(event) => setAccepted(event.target.checked)}
-          />
-          <span>{copy.accept}</span>
-        </label>
       </section>
 
       <section
-        className="public-payment-methods"
+        className="public-payment-actions"
         aria-label="Opciones de pago"
       >
-        <h2>Elige cómo pagar</h2>
-        {!accepted && (
-          <p className="public-payment-accept-required" role="status">
-            {copy.acceptToPay}
-          </p>
-        )}
-        {methods.map((method) => {
-          const content = (
-            <>
-              <span>
-                <strong>{method.name}</strong>
-                <small>{method.description}</small>
-              </span>
-              {method.detail && <code>{method.detail}</code>}
-              {!method.enabled && (
-                <small className="public-method-coming-soon">
-                  Próximamente
-                </small>
-              )}
-            </>
-          );
-
-          if (accepted && method.enabled && method.href) {
-            return (
+        {!canPay ? (
+          <p className="public-payment-state">{copy.unavailable}</p>
+        ) : cardMethod ? (
+          <>
+            {!accepted && (
+              <p className="public-payment-accept-required" role="status">
+                {copy.acceptToPay}
+              </p>
+            )}
+            <label className="public-policy-accept">
+              <input
+                type="checkbox"
+                checked={accepted}
+                required
+                aria-required="true"
+                onChange={(event) => setAccepted(event.target.checked)}
+              />
+              <span>{copy.accept}</span>
+            </label>
+            {accepted ? (
               <a
-                className="public-payment-method public-payment-method-enabled"
-                href={method.href}
-                key={method.id}
+                className="public-payment-primary"
+                href={cardMethod.href ?? undefined}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {content}
+                <strong>{copy.cardPayment}</strong>
+                <small>{cardMethod.name}</small>
               </a>
-            );
-          }
-
-          return (
-            <div
-              className={`public-payment-method${accepted && method.enabled ? " public-payment-method-enabled" : ""}`}
-              aria-disabled={!accepted || !method.enabled}
-              key={method.id}
-            >
-              {content}
-            </div>
-          );
-        })}
+            ) : (
+              <button
+                className="public-payment-primary"
+                type="button"
+                disabled
+                aria-disabled="true"
+              >
+                <strong>{copy.cardPayment}</strong>
+                <small>{cardMethod.name}</small>
+              </button>
+            )}
+          </>
+        ) : (
+          <p className="public-payment-state">{copy.preparing}</p>
+        )}
       </section>
     </>
   );
