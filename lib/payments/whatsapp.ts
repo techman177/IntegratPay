@@ -30,6 +30,15 @@ export function buildWhatsAppUrl(
   return `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(message)}`;
 }
 
+function cleanMessageValue(value: string): string {
+  return value
+    .replace(/[()|]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\.{2,}/g, ".")
+    .trim()
+    .replace(/\.$/, "");
+}
+
 export function buildPaymentWhatsAppMessage({
   language,
   agencyName,
@@ -40,61 +49,74 @@ export function buildPaymentWhatsAppMessage({
   reference,
   paymentUrl,
 }: PaymentWhatsAppMessageInput): string {
-  const safeCustomer = customerName.replace(/\s+/g, " ").trim();
-  const safeAgency = agencyName.replace(/\s+/g, " ").trim();
-  const safeDescription = serviceDescription?.replace(/\s+/g, " ").trim();
-  const safeNote = reservationNote?.replace(/\s+/g, " ").trim();
+  const safeCustomer = cleanMessageValue(customerName) || "cliente";
+  const safeAgency = cleanMessageValue(agencyName) || "la agencia";
+  const safeDescription = serviceDescription
+    ? cleanMessageValue(serviceDescription)
+    : "";
+  const safeAmount = cleanMessageValue(amount);
+  const safeNote = reservationNote ? cleanMessageValue(reservationNote) : "";
+  const safeReference = cleanMessageValue(reference);
   const localized = {
     es: {
-      greeting: `Hola ${safeCustomer},`,
-      agency: `Te compartimos tu enlace de pago de ${safeAgency}.`,
-      service: safeDescription ? `Servicio: ${safeDescription}.` : null,
-      amount: `Monto: ${amount}.`,
-      note: safeNote ? `Nota de reserva: ${safeNote}.` : null,
-      reference: `Referencia: ${reference}.`,
-      link: `Enlace de pago: ${paymentUrl}`,
+      greeting: `Hola, ${safeCustomer} 👋`,
+      introduction: `Te compartimos tu enlace de pago seguro de *${safeAgency}*:`,
+      service: "Servicio",
+      defaultService: "Traslado",
+      amount: "Monto",
+      note: "Nota de reserva",
+      reference: "Referencia",
+      pay: "*Paga aquí:*",
+      closing: "Gracias por tu reserva.",
     },
     en: {
-      greeting: `Hello ${safeCustomer},`,
-      agency: `Here is your payment link from ${safeAgency}.`,
-      service: safeDescription ? `Service: ${safeDescription}.` : null,
-      amount: `Amount: ${amount}.`,
-      note: safeNote ? `Reservation note: ${safeNote}.` : null,
-      reference: `Reference: ${reference}.`,
-      link: `Payment link: ${paymentUrl}`,
+      greeting: `Hello, ${safeCustomer} 👋`,
+      introduction: `Here is your secure payment link from *${safeAgency}*:`,
+      service: "Service",
+      defaultService: "Transfer",
+      amount: "Amount",
+      note: "Reservation note",
+      reference: "Reference",
+      pay: "*Pay here:*",
+      closing: "Thank you for your reservation.",
     },
     it: {
-      greeting: `Ciao ${safeCustomer},`,
-      agency: `Ecco il tuo link di pagamento di ${safeAgency}.`,
-      service: safeDescription ? `Servizio: ${safeDescription}.` : null,
-      amount: `Importo: ${amount}.`,
-      note: safeNote ? `Nota della prenotazione: ${safeNote}.` : null,
-      reference: `Riferimento: ${reference}.`,
-      link: `Link di pagamento: ${paymentUrl}`,
+      greeting: `Ciao, ${safeCustomer} 👋`,
+      introduction: `Ecco il tuo link di pagamento sicuro di *${safeAgency}*:`,
+      service: "Servizio",
+      defaultService: "Trasferimento",
+      amount: "Importo",
+      note: "Nota della prenotazione",
+      reference: "Riferimento",
+      pay: "*Paga qui:*",
+      closing: "Grazie per la prenotazione.",
     },
   } satisfies Record<
     PaymentMessageLanguage,
     {
       greeting: string;
-      agency: string;
-      service: string | null;
+      introduction: string;
+      service: string;
+      defaultService: string;
       amount: string;
-      note: string | null;
+      note: string;
       reference: string;
-      link: string;
+      pay: string;
+      closing: string;
     }
   >;
 
-  const lines = localized[language];
-  return [
-    lines.greeting,
-    lines.agency,
-    lines.service,
-    lines.amount,
-    lines.note,
-    lines.reference,
-    lines.link,
-  ]
-    .filter((line): line is string => line !== null)
-    .join("\n");
+  const copy = localized[language];
+  const lines = [
+    copy.greeting,
+    "",
+    copy.introduction,
+    "",
+    `*${copy.service}:* ${safeDescription || copy.defaultService}`,
+    `*${copy.amount}:* ${safeAmount}`,
+    `*${copy.reference}:* ${safeReference}`,
+  ];
+  if (safeNote) lines.push("", `${copy.note}: ${safeNote}`);
+  lines.push("", copy.pay, paymentUrl.trim(), "", copy.closing);
+  return lines.join("\n");
 }
