@@ -2,6 +2,7 @@ import { formatCurrencyAmount } from "@/lib/payments/money";
 
 export type Role = "admin" | "owner" | "employee";
 export type PaymentCurrency = "USD" | "DOP" | "EUR";
+export type PaymentMarket = "colombia" | "usa" | "europa";
 export type MatrixCurrencyTotals = {
   pendingAmount: number;
   paidAmount: number;
@@ -23,6 +24,7 @@ export type MatrixSummary = {
 };
 export type MatrixTeamMember = {
   id: string;
+  agencyId: string | null;
   fullName: string | null;
   email: string | null;
   role: string;
@@ -46,6 +48,7 @@ export type PaymentStatus =
 export type Agency = {
   id: string;
   name: string;
+  slug?: string;
   initials: string;
   color: string;
   active: boolean;
@@ -65,13 +68,17 @@ export type Payment = {
   tourist: string;
   customerPhone?: string | null;
   reservation: string;
+  market?: PaymentMarket;
+  wetravelLink?: string | null;
+  handyPayLink?: string | null;
+  pagaditoLink?: string | null;
+  binancePayLink?: string | null;
   amount: number;
   currency?: PaymentCurrency;
   status: PaymentStatus;
   date: string;
   link: string;
   whatsappMessage?: string | null;
-  commissionAmount?: number;
 };
 
 export const initialAgencies: Agency[] = [

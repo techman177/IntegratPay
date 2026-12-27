@@ -11,6 +11,7 @@ import type {
   MatrixSummary,
   MatrixTeamMember,
   Payment,
+  PaymentMarket,
 } from "@/lib/demo-data";
 import type {
   PaymentCurrency,
@@ -33,9 +34,13 @@ type PaymentLinkRow = {
   customer_name: string;
   customer_phone: string | null;
   reservation_code: string;
+  market: PaymentMarket;
+  wetravel_link: string | null;
+  handypay_link: string | null;
+  pagadito_link: string | null;
+  binance_pay_link: string | null;
   currency: PaymentCurrency;
   amount: number | string;
-  commission_amount: number | string;
   status: PaymentLinkStatus;
   whatsapp_message: string | null;
   created_at: string;
@@ -230,6 +235,7 @@ export default async function Home() {
 
   let agencyRows: AgencyRow[] = [];
   let paymentRows: PaymentLinkRow[] = [];
+  let paymentCount = 0;
   let matrixPaymentRows: MatrixPaymentRow[] = [];
   let teamRows: ProfileRow[] = [];
   let matrixAgencyRows: MatrixAgencySetting[] = [];
@@ -240,7 +246,6 @@ export default async function Home() {
         supabase
           .from("agencies")
           .select("id, name, initials, brand_color, commission_rate, active")
-          .eq("active", true)
           .order("name", { ascending: true }),
       )
         .then((result) => ({ result, failure: null as unknown }))
@@ -249,7 +254,8 @@ export default async function Home() {
         supabase
           .from("payment_links")
           .select(
-            "id, short_code, agency_id, customer_name, customer_phone, reservation_code, currency, amount, commission_amount, status, whatsapp_message, created_at",
+            "id, short_code, agency_id, customer_name, customer_phone, reservation_code, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link, currency, amount, status, whatsapp_message, created_at",
+            { count: "exact" },
           )
           .order("created_at", { ascending: false })
           .limit(50),
@@ -276,6 +282,11 @@ export default async function Home() {
       loadErrors.push(`Enlaces de pago: ${paymentResult.result.error.message}`);
     } else {
       paymentRows = (paymentResult.result?.data ?? []) as PaymentLinkRow[];
+      if (paymentResult.result?.count === null) {
+        loadErrors.push("Enlaces de pago: Supabase no devolvió el total de enlaces.");
+      } else {
+        paymentCount = paymentResult.result?.count ?? 0;
+      }
     }
 
     try {
@@ -339,6 +350,7 @@ export default async function Home() {
 
   const teamMembers: MatrixTeamMember[] = teamRows.map((member) => ({
     id: member.id,
+    agencyId: member.agency_id,
     fullName: member.full_name,
     email: member.email,
     role: member.role,
@@ -376,8 +388,12 @@ export default async function Home() {
     tourist: payment.customer_name,
     customerPhone: payment.customer_phone,
     reservation: payment.reservation_code,
+    market: payment.market,
+    wetravelLink: payment.wetravel_link,
+    handyPayLink: payment.handypay_link,
+    pagaditoLink: payment.pagadito_link,
+    binancePayLink: payment.binance_pay_link,
     amount: Number(payment.amount),
-    commissionAmount: Number(payment.commission_amount),
     currency: payment.currency,
     status: paymentStatusLabel(payment.status),
     date: new Date(payment.created_at).toLocaleString("es-DO", {
@@ -396,9 +412,9 @@ export default async function Home() {
       }}
       initialAgencies={initialAgencies}
       initialPayments={initialPayments}
+      paymentListCount={paymentCount}
       matrixSummary={matrixSummary}
       teamMembers={teamMembers}
-      matrixAgencySettings={matrixAgencyRows}
       profileAgencySetting={profileAgencySetting}
       profileAgencyConfigError={profileAgencyConfigError}
       teamAccessError={

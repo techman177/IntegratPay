@@ -1,9 +1,14 @@
 import { Suspense } from "react";
-import Image from "next/image";
 import Link from "next/link";
+import AgencyLogo from "@/app/components/agency-logo";
+import PublicPaymentCheckout from "@/app/components/public-payment-checkout";
 import { io } from "next/cache";
-import type { PaymentCurrency } from "@/lib/demo-data";
+import type { PaymentCurrency, PaymentMarket } from "@/lib/demo-data";
 import { formatCurrencyAmount } from "@/lib/payments/money";
+import {
+  getPublicPaymentMethods,
+  type PaymentProviderLinks,
+} from "@/lib/payments/methods";
 import { createClient } from "@/lib/supabase/server";
 
 type PublicPaymentStatus = "pending" | "paid" | "expired" | "cancelled";
@@ -21,6 +26,10 @@ type PublicPaymentLink = {
 
 type PublicPaymentPageProps = {
   params: Promise<{ short_code: string }>;
+};
+
+type PublicPaymentOptions = PaymentProviderLinks & {
+  market: PaymentMarket;
 };
 
 const publicStatusLabels: Record<PublicPaymentStatus, string> = {
@@ -48,11 +57,15 @@ function parsePublicPayment(value: unknown): PublicPaymentLink | null {
 
   const amount = Number(row.amount);
   if (!Number.isFinite(amount) || amount <= 0) return null;
+  const agencyLogoUrl =
+    typeof row.agency_logo_url === "string" &&
+    isSafeAgencyLogoUrl(row.agency_logo_url)
+      ? row.agency_logo_url
+      : null;
 
   return {
     agency_name: row.agency_name,
-    agency_logo_url:
-      typeof row.agency_logo_url === "string" ? row.agency_logo_url : null,
+    agency_logo_url: agencyLogoUrl,
     customer_name: row.customer_name,
     description:
       typeof row.description === "string" ? row.description : null,
@@ -60,6 +73,48 @@ function parsePublicPayment(value: unknown): PublicPaymentLink | null {
     amount,
     currency: row.currency,
     status: row.status as PublicPaymentStatus,
+  };
+}
+
+function isSafeAgencyLogoUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parsePublicPaymentOptions(value: unknown): PublicPaymentOptions | null {
+  if (!Array.isArray(value) || !value.length) return null;
+  const row = value[0];
+  if (typeof row !== "object" || row === null) return null;
+  const options = row as Record<string, unknown>;
+  if (
+    options.market !== "colombia" &&
+    options.market !== "usa" &&
+    options.market !== "europa"
+  ) {
+    return null;
+  }
+
+  return {
+    market: options.market,
+    wetravel_link:
+      typeof options.wetravel_link === "string" ? options.wetravel_link : null,
+    handypay_link:
+      typeof options.handypay_link === "string" ? options.handypay_link : null,
+    pagadito_link:
+      typeof options.pagadito_link === "string" ? options.pagadito_link : null,
+    binance_pay_link:
+      typeof options.binance_pay_link === "string"
+        ? options.binance_pay_link
+        : null,
   };
 }
 
@@ -106,12 +161,40 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
     return <PublicPaymentNotFound />;
   }
 
-  const initials = record.agency_name
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+  let providerOptions: PublicPaymentOptions | null = null;
+  try {
+    const optionsResult = await supabase.rpc("get_public_payment_options", {
+      p_short_code: shortCode,
+    });
+    if (optionsResult.error) {
+      console.error(
+        "No se pudieron consultar los enlaces personalizados de pago.",
+        optionsResult.error.message,
+      );
+    } else {
+      providerOptions = parsePublicPaymentOptions(optionsResult.data);
+    }
+  } catch (error) {
+    console.error(
+      "No se pudieron consultar los enlaces personalizados de pago.",
+      error,
+    );
+  }
+
+  const paymentMethods = getPublicPaymentMethods(
+    providerOptions?.market ?? "usa",
+    record.reservation_code,
+    providerOptions ?? {
+      wetravel_link: null,
+      handypay_link: null,
+      pagadito_link: null,
+      binance_pay_link: null,
+    },
+  ).map((method) =>
+    record.status === "pending"
+      ? method
+      : { ...method, href: null, enabled: false },
+  );
 
   return (
     <main className="public-payment-page">
@@ -121,18 +204,11 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
           <span>integrat<span>pay</span></span>
         </Link>
         <div className="public-agency">
-          {record.agency_logo_url ? (
-            <Image
-              className="public-agency-logo"
-              src={record.agency_logo_url}
-              alt={`Logo de ${record.agency_name}`}
-              width={48}
-              height={48}
-              unoptimized
-            />
-          ) : (
-            <span className="public-agency-initials">{initials}</span>
-          )}
+          <AgencyLogo
+            logoUrl={record.agency_logo_url}
+            alt={`Logo de ${record.agency_name}`}
+            size="public"
+          />
           <span><small>ENLACE DE PAGO DE</small><strong>{record.agency_name}</strong></span>
         </div>
         <div className="public-payment-heading">
@@ -158,11 +234,9 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
             </dd>
           </div>
         </dl>
-        <button className="public-pay-disabled" type="button" disabled>
-          Pagar ahora (pasarela próximamente)
-        </button>
+        <PublicPaymentCheckout methods={paymentMethods} />
         <p className="public-payment-note">
-          Este enlace es informativo. La pasarela de pago estará disponible próximamente.
+          Si una opción aparece como próximamente, solicita ayuda a la agencia.
         </p>
         <p className="public-payment-footer">Pagos seguros con IntegratPay</p>
       </article>

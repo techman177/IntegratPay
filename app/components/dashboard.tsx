@@ -7,12 +7,27 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import Image from "next/image";
+import AgencyLogo from "@/app/components/agency-logo";
+import { createAgencyAction } from "@/app/actions/agencies";
 import {
+  cancelPaymentLinkAction,
   createPaymentLinkAction,
+  duplicatePaymentLinkAction,
+  exportPaymentLinksCsvAction,
+  loadPaymentLinksPageAction,
+  updatePaymentLinksAction,
   type CreatePaymentLinkInput,
   type NewPaymentStatus,
+  type PaymentLinkFilters,
+  type PaymentLinkManagementRecord,
   type PaymentLinkRecord,
 } from "@/app/actions/payments";
+import {
+  inviteTeamMemberAction,
+  updateTeamMemberAction,
+  type TeamRole,
+} from "@/app/actions/team";
 import {
   type Agency,
   type MatrixAgencySetting,
@@ -20,17 +35,58 @@ import {
   type MatrixTeamMember,
   type Payment,
   type PaymentCurrency,
+  type PaymentMarket,
   type Role,
 } from "@/lib/demo-data";
+import { formatCurrencyAmount } from "@/lib/payments/money";
 import {
-  calculateCommissionCents,
-  formatCurrencyAmount,
-} from "@/lib/payments/money";
+  buildWhatsAppUrl,
+  normalizeWhatsAppPhone,
+  type PaymentMessageLanguage,
+} from "@/lib/payments/whatsapp";
 import LogoutButton from "@/app/components/logout-button";
 
 const subscribeToLocation = () => () => {};
 const getClientOrigin = () => window.location.origin;
 const getServerOrigin = () => "";
+const paymentManagementPageSize = 50;
+const storageErrorValue = "\u0000storage-error";
+
+function subscribeToBrandLogos(listener: () => void) {
+  window.addEventListener("storage", listener);
+  window.addEventListener("integratpay:brand-logos", listener);
+  return () => {
+    window.removeEventListener("storage", listener);
+    window.removeEventListener("integratpay:brand-logos", listener);
+  };
+}
+
+function subscribeToReadNotifications(listener: () => void) {
+  window.addEventListener("storage", listener);
+  window.addEventListener("integratpay:read-notifications", listener);
+  return () => {
+    window.removeEventListener("storage", listener);
+    window.removeEventListener("integratpay:read-notifications", listener);
+  };
+}
+
+function getBrandLogoSnapshot() {
+  try {
+    return window.localStorage.getItem("integratpay:brand-logos") ?? "";
+  } catch {
+    return storageErrorValue;
+  }
+}
+
+function getReadNotificationsSnapshot() {
+  try {
+    return window.localStorage.getItem("integratpay:read-notifications") ?? "";
+  } catch {
+    return storageErrorValue;
+  }
+}
+
+const getEmptyStorageSnapshot = () => "";
 
 type IconName =
   | "grid"
@@ -50,7 +106,8 @@ type IconName =
   | "search"
   | "more"
   | "close"
-  | "spark";
+  | "spark"
+  | "download";
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const shared = {
@@ -83,6 +140,7 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>,
     spark: <><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-2-5.8L4 11l6-2.2z" /><path d="m19 14 1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2z" /></>,
+    download: <><path d="M12 3v12m-4-4 4 4 4-4" /><path d="M5 16v4h14v-4" /></>,
   };
   return <svg {...shared}>{paths[name]}</svg>;
 }
@@ -92,6 +150,33 @@ const roleLabels: Record<Role, string> = {
   owner: "Dueño de Agencia",
   employee: "Empleado de Agencia",
 };
+
+type DashboardNotification = {
+  id: string;
+  title: string;
+  detail: string;
+  date: string;
+};
+
+function isValidHttpsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+function csvEscape(value: string | number): string {
+  const text = String(value);
+  const safeText = /^[\s]*[=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safeText.replace(/"/g, '""')}"`;
+}
 
 function paymentStatusLabel(status: PaymentLinkRecord["status"]): Payment["status"] {
   switch (status) {
@@ -118,6 +203,11 @@ function dashboardPayment(record: PaymentLinkRecord): Payment {
     tourist: record.customer_name,
     customerPhone: record.customer_phone,
     reservation: record.reservation_code,
+    market: record.market,
+    wetravelLink: record.wetravel_link,
+    handyPayLink: record.handypay_link,
+    pagaditoLink: record.pagadito_link,
+    binancePayLink: record.binance_pay_link,
     amount: Number(record.amount),
     currency: record.currency,
     status: paymentStatusLabel(record.status),
@@ -127,7 +217,30 @@ function dashboardPayment(record: PaymentLinkRecord): Payment {
     }),
     link: `/pay/${record.short_code}`,
     whatsappMessage: record.whatsapp_message,
-    commissionAmount: Number(record.commission_amount),
+  };
+}
+
+function dashboardManagedPayment(
+  record: PaymentLinkManagementRecord,
+): Payment {
+  return {
+    id: record.id,
+    shortCode: record.short_code,
+    tourist: record.customer_name,
+    reservation: record.reservation_code,
+    market: record.market,
+    wetravelLink: record.wetravel_link,
+    handyPayLink: record.handypay_link,
+    pagaditoLink: record.pagadito_link,
+    binancePayLink: record.binance_pay_link,
+    amount: Number(record.amount),
+    currency: record.currency,
+    status: paymentStatusLabel(record.status),
+    date: new Date(record.created_at).toLocaleString("es-DO", {
+      dateStyle: "short",
+      timeStyle: "short",
+    }),
+    link: `/pay/${record.short_code}`,
   };
 }
 
@@ -135,30 +248,170 @@ function formatPaymentCurrency(amount: number, currency: PaymentCurrency = "USD"
   return formatCurrencyAmount(amount, currency);
 }
 
-function formatCommissionRate(rate: number) {
-  return `${rate.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}%`;
-}
-
 function getWhatsAppMessage(payment: Payment, appBaseUrl: string) {
   if (!payment.whatsappMessage) return null;
   if (!appBaseUrl || !payment.shortCode) return payment.whatsappMessage;
 
   const paymentUrl = `${appBaseUrl.replace(/\/+$/, "")}/pay/${payment.shortCode}`;
-  if (/Enlace:\s*\S+/u.test(payment.whatsappMessage)) {
+  const paymentLinkLine =
+    /((?:Enlace(?: de pago)?|Payment link|Link di pagamento):\s*)(?:https?:\/\/\S+|\/pay\/\S+)/iu;
+  if (paymentLinkLine.test(payment.whatsappMessage)) {
     return payment.whatsappMessage.replace(
-      /Enlace:\s*\S+/u,
-      `Enlace: ${paymentUrl}`,
+      paymentLinkLine,
+      (_match, label: string) => `${label}${paymentUrl}`,
     );
   }
-  return `${payment.whatsappMessage} Enlace: ${paymentUrl}`;
+  return `${payment.whatsappMessage}\nEnlace de pago: ${paymentUrl}`;
 }
 
-function getWhatsAppHref(payment: Payment, appBaseUrl: string) {
-  const message = getWhatsAppMessage(payment, appBaseUrl);
+function getWhatsAppHref(
+  payment: Payment,
+  appBaseUrl: string,
+  messageOverride?: string,
+) {
+  const message =
+    messageOverride ?? getWhatsAppMessage(payment, appBaseUrl) ?? "";
   if (!message) return null;
-  const phone = payment.customerPhone?.replace(/\D/g, "") ?? "";
-  const recipient = phone ? `/${phone}` : "/";
-  return `https://wa.me${recipient}?text=${encodeURIComponent(message)}`;
+  const phone = normalizeWhatsAppPhone(payment.customerPhone);
+  return buildWhatsAppUrl(phone, message);
+}
+
+type PaymentChannel = "whatsapp" | "email" | "sms" | "link";
+type PaymentChannelAction = "copied" | "opened";
+type LastPaymentChannel = {
+  channel: PaymentChannel;
+  action: PaymentChannelAction;
+};
+type CreatedPaymentContact = {
+  email: string;
+  agencyName: string;
+  reservationNote: string;
+  language: PaymentMessageLanguage;
+};
+
+const paymentChannelNames: Record<PaymentChannel, string> = {
+  whatsapp: "WhatsApp",
+  email: "Correo",
+  sms: "SMS",
+  link: "Enlace",
+};
+
+function isValidEmailAddress(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function getPublicPaymentUrl(payment: Payment, appBaseUrl: string): string {
+  if (/^https?:\/\//i.test(payment.link)) return payment.link;
+  const baseUrl = appBaseUrl.replace(/\/+$/, "");
+  return `${baseUrl}${payment.link.startsWith("/") ? payment.link : `/${payment.link}`}`;
+}
+
+function buildPaymentEmail(
+  payment: Payment,
+  contact: CreatedPaymentContact,
+  appBaseUrl: string,
+) {
+  const copy = {
+    es: {
+      subject: `Enlace de pago para tu traslado · ${payment.reservation}`,
+      greeting: `Hola ${payment.tourist},`,
+      agency: `${contact.agencyName} te comparte el enlace de pago de tu traslado.`,
+      amount: "Monto",
+      note: "Nota de reserva",
+      reference: "Referencia",
+      link: "Enlace de pago",
+    },
+    en: {
+      subject: `Payment link for your transfer · ${payment.reservation}`,
+      greeting: `Hello ${payment.tourist},`,
+      agency: `${contact.agencyName} shared the payment link for your transfer.`,
+      amount: "Amount",
+      note: "Reservation note",
+      reference: "Reference",
+      link: "Payment link",
+    },
+    it: {
+      subject: `Link di pagamento per il trasferimento · ${payment.reservation}`,
+      greeting: `Ciao ${payment.tourist},`,
+      agency: `${contact.agencyName} ti invia il link di pagamento del trasferimento.`,
+      amount: "Importo",
+      note: "Nota della prenotazione",
+      reference: "Riferimento",
+      link: "Link di pagamento",
+    },
+  } satisfies Record<
+    PaymentMessageLanguage,
+    {
+      subject: string;
+      greeting: string;
+      agency: string;
+      amount: string;
+      note: string;
+      reference: string;
+      link: string;
+    }
+  >;
+  const messages = copy[contact.language] ?? copy.es;
+  const paymentUrl = getPublicPaymentUrl(payment, appBaseUrl);
+  const body = [
+    messages.greeting,
+    "",
+    messages.agency,
+    `${messages.amount}: ${formatPaymentCurrency(payment.amount, payment.currency)}`,
+    contact.reservationNote
+      ? `${messages.note}: ${contact.reservationNote}`
+      : null,
+    `${messages.reference}: ${payment.reservation}`,
+    `${messages.link}: ${paymentUrl}`,
+  ]
+    .filter((line): line is string => line !== null)
+    .join("\n");
+  const formatted = `Asunto: ${messages.subject}\n\n${body}`;
+  const emailHref = isValidEmailAddress(contact.email)
+    ? `mailto:${encodeURIComponent(contact.email.trim()).replace(/%40/gi, "@")}?subject=${encodeURIComponent(messages.subject)}&body=${encodeURIComponent(body)}`
+    : null;
+
+  return { subject: messages.subject, body, formatted, emailHref };
+}
+
+function buildPaymentSms(
+  payment: Payment,
+  contact: CreatedPaymentContact,
+  appBaseUrl: string,
+) {
+  const copy = {
+    es: {
+      payment: "Enlace de pago",
+      amount: "Monto",
+      note: "Nota",
+      reference: "Ref.",
+    },
+    en: {
+      payment: "Payment link",
+      amount: "Amount",
+      note: "Note",
+      reference: "Ref.",
+    },
+    it: {
+      payment: "Link di pagamento",
+      amount: "Importo",
+      note: "Nota",
+      reference: "Rif.",
+    },
+  } satisfies Record<
+    PaymentMessageLanguage,
+    { payment: string; amount: string; note: string; reference: string }
+  >;
+  const messages = copy[contact.language] ?? copy.es;
+  const note = contact.reservationNote
+    ? ` ${messages.note}: ${contact.reservationNote}.`
+    : "";
+  return `${contact.agencyName}: ${messages.payment}. ${messages.amount}: ${formatPaymentCurrency(payment.amount, payment.currency)}.${note} ${messages.reference} ${payment.reservation}. ${getPublicPaymentUrl(payment, appBaseUrl)}`;
+}
+
+function buildSmsHref(phone: string | null, message: string): string | null {
+  if (!phone || !message.trim()) return null;
+  return `sms:${phone}?body=${encodeURIComponent(message)}`;
 }
 
 function formatCurrencyTotals(
@@ -189,14 +442,46 @@ function Avatar({
   initials,
   color,
   size = "normal",
+  imageUrl,
 }: {
   initials: string;
   color: string;
   size?: "normal" | "small";
+  imageUrl?: string | null;
 }) {
+  const [failedImage, setFailedImage] = useState({ url: "", failed: false });
+  const imageFailed = failedImage.url === imageUrl && failedImage.failed;
   return (
     <span className={`avatar ${size === "small" ? "avatar-small" : ""}`} style={{ backgroundColor: `${color}18`, color }}>
-      {initials}
+      {imageUrl && !imageFailed ? (
+        <Image
+          src={imageUrl}
+          alt=""
+          width={size === "small" ? 34 : 38}
+          height={size === "small" ? 34 : 38}
+          unoptimized
+          onError={() => setFailedImage({ url: imageUrl, failed: true })}
+        />
+      ) : initials}
+    </span>
+  );
+}
+
+function WorkspaceAvatar({ imageUrl }: { imageUrl?: string }) {
+  const [failedImage, setFailedImage] = useState({ url: "", failed: false });
+  const imageFailed = failedImage.url === imageUrl && failedImage.failed;
+  return (
+    <span className="workspace-brand-avatar" aria-hidden="true">
+      {imageUrl && !imageFailed ? (
+        <Image
+          src={imageUrl}
+          alt=""
+          width={34}
+          height={34}
+          unoptimized
+          onError={() => setFailedImage({ url: imageUrl ?? "", failed: true })}
+        />
+      ) : <BrandMark />}
     </span>
   );
 }
@@ -229,15 +514,17 @@ function Modal({
   subtitle,
   onClose,
   children,
+  className,
 }: {
   title: string;
   subtitle: string;
   onClose: () => void;
   children: ReactNode;
+  className?: string;
 }) {
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <section className={`modal${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div className="modal-heading">
           <div><h2 id="modal-title">{title}</h2><p>{subtitle}</p></div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Cerrar"><Icon name="close" /></button>
@@ -248,13 +535,184 @@ function Modal({
   );
 }
 
+function agencySlugPreview(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 100)
+    .replace(/-+$/g, "") || "agencia";
+}
+
+function AgencyCreationForm({
+  pending,
+  error,
+  onSubmit,
+  onCancel,
+}: {
+  pending: boolean;
+  error: string;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onCancel: () => void;
+}) {
+  const [commercialName, setCommercialName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugEdited, setSlugEdited] = useState(false);
+
+  return (
+    <form className="modal-form agency-creation-form" onSubmit={onSubmit}>
+      <label>Nombre comercial
+        <input
+          name="name"
+          value={commercialName}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            setCommercialName(value);
+            if (!slugEdited) setSlug(agencySlugPreview(value));
+          }}
+          placeholder="Ej. Costa Rica Tours"
+          required
+          autoFocus
+          maxLength={100}
+          disabled={pending}
+        />
+      </label>
+      <label>Slug automático (editable)
+        <input
+          name="slug"
+          value={slug}
+          onChange={(event) => {
+            setSlug(event.currentTarget.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+            setSlugEdited(true);
+          }}
+          placeholder="costa-rica-tours"
+          required
+          maxLength={100}
+          pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
+          title="Usa minúsculas, números y guiones entre palabras."
+          autoComplete="off"
+          disabled={pending}
+        />
+      </label>
+      <div className="form-row">
+        <label>Correo operativo
+          <input name="contact_email" type="email" placeholder="operaciones@agencia.com" maxLength={254} disabled={pending} />
+        </label>
+        <label>WhatsApp operativo
+          <input name="contact_whatsapp" type="tel" placeholder="+1 809 555 0100" maxLength={32} disabled={pending} />
+        </label>
+      </div>
+      <div className="form-row">
+        <label>Moneda base
+          <select name="base_currency" defaultValue="USD" disabled={pending}>
+            <option value="USD">USD · Dólar</option>
+            <option value="DOP">DOP · Peso dominicano</option>
+            <option value="EUR">EUR · Euro</option>
+          </select>
+        </label>
+        <label>Color principal
+          <span className="color-field">
+            <input name="color" type="color" defaultValue="#0e9f83" disabled={pending} />
+            <span>Elige el color de marca</span>
+          </span>
+        </label>
+      </div>
+      <div className="form-row">
+        <label>Comisión de plataforma
+          <span className="input-suffix">
+            <input name="commission_rate" type="number" min="0" max="100" step="0.01" defaultValue="1.5" required disabled={pending} />
+            <span>%</span>
+          </span>
+        </label>
+        <label>Estado
+          <select name="status" defaultValue="active" disabled={pending}>
+            <option value="active">Activa</option>
+            <option value="inactive">Suspendida</option>
+          </select>
+        </label>
+      </div>
+      <details className="agency-registration-details">
+        <summary>Datos administrativos adicionales (opcional)</summary>
+        <div className="agency-registration-fields">
+          <div className="form-row">
+            <label>Razón social
+              <input name="legal_name" maxLength={160} disabled={pending} />
+            </label>
+            <label>RNC/NIT/ID fiscal
+              <input name="tax_id" maxLength={100} disabled={pending} />
+            </label>
+          </div>
+          <div className="form-row">
+            <label>Idioma por defecto
+              <select name="default_language" defaultValue="es" disabled={pending}>
+                <option value="es">Español</option>
+                <option value="en">English</option>
+                <option value="it">Italiano</option>
+              </select>
+            </label>
+            <label>Zona horaria
+              <input name="timezone" defaultValue="America/Santo_Domingo" maxLength={100} disabled={pending} />
+            </label>
+          </div>
+          <label>Persona de contacto
+            <input name="contact_person" maxLength={120} disabled={pending} />
+          </label>
+          <fieldset className="agency-gateway-fieldset" disabled={pending}>
+            <legend>Pasarelas habilitadas</legend>
+            <div className="agency-gateway-list">
+              {[
+                ["tilopay", "Tilopay"],
+                ["wetravel", "WeTravel"],
+                ["handypay", "HandyPay"],
+                ["pagadito", "Pagadito"],
+                ["binance_pay", "Binance Pay"],
+                ["western_union", "Western Union"],
+              ].map(([value, label]) => (
+                <label className="checkbox-field" key={value}>
+                  <input
+                    type="checkbox"
+                    name="enabled_payment_methods"
+                    value={value}
+                    defaultChecked={value === "tilopay"}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label>Datos de liquidación
+            <textarea name="settlement_details" maxLength={2000} rows={3} disabled={pending} />
+            <small>Evita incluir contraseñas, tokens o credenciales bancarias.</small>
+          </label>
+          <div className="form-row">
+            <label>Plan
+              <input name="plan" defaultValue="standard" maxLength={60} disabled={pending} />
+            </label>
+            <label>Notas internas
+              <input name="internal_notes" maxLength={2000} disabled={pending} />
+            </label>
+          </div>
+        </div>
+      </details>
+      <div className="modal-note"><span className="secure-dot" />La creación se intenta con la sesión actual y queda sujeta a RLS. Los datos de registro adicionales requieren la migración SQL indicada.</div>
+      {error && <p className="login-error" role="alert">{error}</p>}
+      <div className="modal-actions">
+        <button className="button-secondary" type="button" onClick={onCancel} disabled={pending}>Cancelar</button>
+        <button className="button-primary" type="submit" disabled={pending}>{pending ? "Creando..." : "Crear agencia"} <Icon name="arrow" size={15} /></button>
+      </div>
+    </form>
+  );
+}
+
 export default function Dashboard({
   profile,
   initialAgencies,
   initialPayments,
+  paymentListCount,
   matrixSummary,
   teamMembers,
-  matrixAgencySettings,
   profileAgencySetting,
   profileAgencyConfigError,
   teamAccessError,
@@ -263,9 +721,9 @@ export default function Dashboard({
   profile: { fullName: string | null; email: string | null };
   initialAgencies: Agency[];
   initialPayments: Payment[];
+  paymentListCount: number;
   matrixSummary: MatrixSummary;
   teamMembers: MatrixTeamMember[];
-  matrixAgencySettings: MatrixAgencySetting[];
   profileAgencySetting: MatrixAgencySetting | null;
   profileAgencyConfigError: string | null;
   teamAccessError: string | null;
@@ -274,43 +732,194 @@ export default function Dashboard({
   const [role, setRole] = useState<Role>("admin");
   const [agencies, setAgencies] = useState(initialAgencies);
   const [payments, setPayments] = useState(initialPayments);
+  const [teamMembersState, setTeamMembersState] = useState(teamMembers);
+  const [managedPayments, setManagedPayments] = useState(initialPayments);
+  const [managedPaymentCount, setManagedPaymentCount] =
+    useState(paymentListCount);
+  const [paymentPageOffset, setPaymentPageOffset] = useState(0);
+  const [paymentPagePending, setPaymentPagePending] = useState(false);
+  const [paymentPageError, setPaymentPageError] = useState("");
+  const [paymentFilters, setPaymentFilters] = useState<PaymentLinkFilters>({
+    status: "all",
+    currency: "all",
+    market: "all",
+  });
+  const [paymentDetail, setPaymentDetail] = useState<Payment | null>(null);
+  const [duplicatePendingId, setDuplicatePendingId] = useState("");
+  const [cancelPaymentPendingId, setCancelPaymentPendingId] = useState("");
+  const [cancelPaymentError, setCancelPaymentError] = useState("");
+  const [exportPending, setExportPending] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [paymentLinkEdit, setPaymentLinkEdit] = useState<Payment | null>(null);
+  const [editMarket, setEditMarket] = useState<PaymentMarket>("usa");
+  const [editWeTravelLink, setEditWeTravelLink] = useState("");
+  const [editHandyPayLink, setEditHandyPayLink] = useState("");
+  const [editPagaditoLink, setEditPagaditoLink] = useState("");
+  const [editBinancePayLink, setEditBinancePayLink] = useState("");
+  const [editPending, setEditPending] = useState(false);
+  const [editError, setEditError] = useState("");
   const [modal, setModal] = useState<"agency" | null>(null);
+  const [agencyCreationPending, setAgencyCreationPending] = useState(false);
+  const [agencyCreationError, setAgencyCreationError] = useState("");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
-  const agencyName = "Bahía Travel";
-  const agencyColor = "#0e9f83";
+  const [workspaceId, setWorkspaceId] = useState("matrix");
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [logoError, setLogoError] = useState("");
+  const [agencyStatusFilter, setAgencyStatusFilter] = useState<
+    "all" | "active" | "inactive"
+  >("all");
+  const [teamDialogOpen, setTeamDialogOpen] = useState(false);
+  const [editingTeamMember, setEditingTeamMember] =
+    useState<MatrixTeamMember | null>(null);
+  const [teamActionPending, setTeamActionPending] = useState(false);
+  const [teamActionError, setTeamActionError] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<TeamRole>("agency_employee");
+  const [inviteAgencyId, setInviteAgencyId] = useState("");
+  const [memberRole, setMemberRole] = useState<TeamRole>("agency_employee");
+  const [memberAgencyId, setMemberAgencyId] = useState("");
+  const [memberActive, setMemberActive] = useState(true);
   const [selectedAgencyId, setSelectedAgencyId] = useState(
-    initialAgencies[0]?.id ?? "",
+    initialAgencies.find((agency) => agency.active)?.id ?? "",
   );
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [description, setDescription] = useState("");
+  const [reservationNote, setReservationNote] = useState("");
+  const [messageLanguage, setMessageLanguage] =
+    useState<PaymentMessageLanguage>("es");
   const [currency, setCurrency] = useState<PaymentCurrency>("USD");
+  const [market, setMarket] = useState<PaymentMarket>("usa");
+  const [weTravelLink, setWeTravelLink] = useState("");
+  const [handyPayLink, setHandyPayLink] = useState("");
+  const [pagaditoLink, setPagaditoLink] = useState("");
+  const [binancePayLink, setBinancePayLink] = useState("");
   const [amount, setAmount] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [initialStatus, setInitialStatus] =
     useState<NewPaymentStatus>("pending");
   const [paymentPending, setPaymentPending] = useState(false);
   const [paymentError, setPaymentError] = useState("");
+  const [createdPayment, setCreatedPayment] = useState<Payment | null>(null);
+  const [createdPaymentContact, setCreatedPaymentContact] =
+    useState<CreatedPaymentContact | null>(null);
+  const [whatsAppMessageDraft, setWhatsAppMessageDraft] = useState("");
+  const [whatsAppFeedback, setWhatsAppFeedback] = useState("");
+  const [lastPaymentChannels, setLastPaymentChannels] = useState<
+    Record<string, LastPaymentChannel>
+  >({});
   const [activeSection, setActiveSection] = useState("Resumen");
   const clientOrigin = useSyncExternalStore(
     subscribeToLocation,
     getClientOrigin,
     getServerOrigin,
   );
+  const savedLogoData = useSyncExternalStore(
+    subscribeToBrandLogos,
+    getBrandLogoSnapshot,
+    getEmptyStorageSnapshot,
+  );
+  const savedNotificationData = useSyncExternalStore(
+    subscribeToReadNotifications,
+    getReadNotificationsSnapshot,
+    getEmptyStorageSnapshot,
+  );
+  const storedLogoState = useMemo(() => {
+    if (!savedLogoData) return { values: {} as Record<string, string>, error: "" };
+    if (savedLogoData === storageErrorValue) {
+      return {
+        values: {} as Record<string, string>,
+        error: "No se pudieron leer los logotipos guardados en este navegador.",
+      };
+    }
+    try {
+      const parsed: unknown = JSON.parse(savedLogoData);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {
+          values: {} as Record<string, string>,
+          error: "El formato de los logotipos guardados no es válido.",
+        };
+      }
+      const values: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string" && isValidHttpsUrl(value)) values[key] = value;
+      }
+      return { values, error: "" };
+    } catch {
+      return {
+        values: {} as Record<string, string>,
+        error: "No se pudieron interpretar los logotipos guardados.",
+      };
+    }
+  }, [savedLogoData]);
+  const logoUrls = storedLogoState.values;
+  const notificationReadIds = useMemo<string[]>(() => {
+    if (!savedNotificationData || savedNotificationData === storageErrorValue) {
+      return [];
+    }
+    try {
+      const parsed: unknown = JSON.parse(savedNotificationData);
+      return Array.isArray(parsed) &&
+        parsed.every((id) => typeof id === "string")
+        ? parsed
+        : [];
+    } catch {
+      return [];
+    }
+  }, [savedNotificationData]);
+  const visibleLogoError = logoError || storedLogoState.error;
   const configuredAppUrl =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/+$/, "") ?? "";
   const appBaseUrl = configuredAppUrl || clientOrigin;
 
+  function recordPaymentChannel(
+    paymentId: string,
+    channel: PaymentChannel,
+    action: PaymentChannelAction,
+  ) {
+    setLastPaymentChannels((current) => ({
+      ...current,
+      [paymentId]: { channel, action },
+    }));
+  }
+
   const filteredAgencies = useMemo(
-    () => agencies.filter((agency) => agency.name.toLowerCase().includes(query.toLowerCase())),
-    [agencies, query],
+    () =>
+      agencies.filter((agency) => {
+        const inWorkspace = workspaceId === "matrix" || agency.id === workspaceId;
+        const matchesQuery = agency.name.toLowerCase().includes(query.toLowerCase());
+        const matchesStatus =
+          agencyStatusFilter === "all" ||
+          (agencyStatusFilter === "active" ? agency.active : !agency.active);
+        return inWorkspace && matchesQuery && matchesStatus;
+      }),
+    [agencies, query, workspaceId, agencyStatusFilter],
   );
-  const selectableAgencies = initialAgencies;
-  const selectedAgency = selectableAgencies.find(
-    (agency) => agency.id === selectedAgencyId,
+  const selectableAgencies = agencies.filter((agency) => agency.active);
+  const currentAgency = agencies.find((agency) => agency.id === workspaceId) ?? null;
+  const agencyName = currentAgency?.name ?? "Espacio de agencia";
+  const agencyColor = currentAgency?.color ?? "#0e9f83";
+  const notifications = useMemo<DashboardNotification[]>(
+    () =>
+      payments.slice(0, 8).map((payment) => ({
+        id: `payment-${payment.id}`,
+        title:
+          payment.status === "Pagado"
+            ? "Pago confirmado"
+            : `Cobro ${payment.status.toLowerCase()}`,
+        detail: `${payment.reservation} · ${formatPaymentCurrency(payment.amount, payment.currency)}`,
+        date: payment.date,
+      })),
+    [payments],
   );
+  const unreadNotificationCount = notifications.filter(
+    (item) => !notificationReadIds.includes(item.id),
+  ).length;
   const paidPayments = payments.filter((payment) => payment.status === "Pagado");
   const pendingPayments = payments.filter((payment) => payment.status === "Pendiente");
   const paidVolume = formatCurrencyTotals(paidPayments, (payment) => payment.amount);
@@ -318,67 +927,96 @@ export default function Dashboard({
     pendingPayments,
     (payment) => payment.amount,
   );
-  const commission = formatCurrencyTotals(
-    paidPayments,
-    (payment) => payment.commissionAmount ?? 0,
-  );
-  const amountTextIsValid = /^\d+(?:\.\d{1,2})?$/.test(amount);
-  const previewAmountValue = amountTextIsValid ? Number(amount) : 0;
-  const previewAmountCandidate =
-    Number.isFinite(previewAmountValue) && previewAmountValue > 0
-      ? Math.round(previewAmountValue * 100)
-      : 0;
-  const previewAmountCents = Number.isSafeInteger(previewAmountCandidate)
-    ? previewAmountCandidate
-    : 0;
-  const calculatedPreviewCommissionCents = calculateCommissionCents(
-    previewAmountCents,
-    selectedAgency?.commission ?? 0,
-  );
-  const previewCommissionCents = calculatedPreviewCommissionCents ?? 0;
-  const previewNetCents = previewAmountCents - previewCommissionCents;
-  const previewValid =
-    Number.isSafeInteger(previewAmountCents) &&
-    previewAmountCents > 0 &&
-    calculatedPreviewCommissionCents !== null;
   const administratorName =
     profile.fullName?.trim() || profile.email || "Administrador Matriz";
-  const administratorInitials = administratorName
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+  const administratorInitials = profile.fullName?.trim()
+    ? profile.fullName
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part[0])
+        .join("")
+        .toUpperCase()
+    : "NR";
 
   function showNotice(message: string) {
     setNotice(message);
     window.setTimeout(() => setNotice(""), 2600);
   }
 
-  function createAgency(event: FormEvent<HTMLFormElement>) {
+  async function createAgency(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const name = formData.get("name")?.toString().trim();
     const color = formData.get("color")?.toString() || "#0e9f83";
-    if (!name) return;
-    const initials = name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-    setAgencies((current) => [...current, {
-      id: `AG-${String(current.length + 1).padStart(3, "0")}`,
-      name,
-      initials,
-      color,
-      active: true,
-      commission: 1.5,
-      volume: 0,
-      payments: { tilopay: true, wetravel: false, binance: false },
-    }]);
-    setModal(null);
-    showNotice("Agencia creada correctamente");
+    const getValue = (key: string) => formData.get(key)?.toString() ?? "";
+    const enabledPaymentMethods = formData
+      .getAll("enabled_payment_methods")
+      .map((value) => value.toString());
+    setAgencyCreationError("");
+    setAgencyCreationPending(true);
+    try {
+      const result = await createAgencyAction({
+        name: name ?? "",
+        slug: getValue("slug"),
+        color,
+        commissionRate: Number(getValue("commission_rate")),
+        contactEmail: getValue("contact_email"),
+        contactWhatsapp: getValue("contact_whatsapp"),
+        baseCurrency: getValue("base_currency"),
+        legalName: getValue("legal_name"),
+        taxId: getValue("tax_id"),
+        defaultLanguage: getValue("default_language"),
+        timeZone: getValue("timezone"),
+        contactPerson: getValue("contact_person"),
+        enabledPaymentMethods,
+        settlementDetails: getValue("settlement_details"),
+        active: getValue("status") === "active",
+        plan: getValue("plan"),
+        internalNotes: getValue("internal_notes"),
+      });
+      if (!result.ok) {
+        setAgencyCreationError(result.error);
+        return;
+      }
+      setAgencies((current) => [
+        ...current,
+        {
+          id: result.data.id,
+          name: result.data.name,
+          slug: result.data.slug,
+          initials: result.data.initials,
+          color: result.data.brand_color,
+          active: result.data.active,
+          commission: result.data.commission_rate,
+          volume: 0,
+          payments: {
+            tilopay: enabledPaymentMethods.includes("tilopay"),
+            wetravel: enabledPaymentMethods.includes("wetravel"),
+            binance: enabledPaymentMethods.includes("binance_pay"),
+          },
+        },
+      ]);
+      setSelectedAgencyId(result.data.id);
+      setModal(null);
+      showNotice(`Agencia creada · ${result.data.slug}`);
+    } catch (error) {
+      setAgencyCreationError(
+        error instanceof Error ? error.message : "No se pudo crear la agencia.",
+      );
+    } finally {
+      setAgencyCreationPending(false);
+    }
   }
 
   async function createPayment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const createAnother =
+      event.nativeEvent instanceof SubmitEvent &&
+      event.nativeEvent.submitter instanceof HTMLButtonElement &&
+      event.nativeEvent.submitter.dataset.createAnother === "true";
     setPaymentError("");
+    setWhatsAppFeedback("");
     if (!selectableAgencies.length) {
       setPaymentError(
         "Primero debe existir una agencia activa en la tabla agencies.",
@@ -389,6 +1027,12 @@ export default function Dashboard({
       setPaymentError("Selecciona una agencia activa.");
       return;
     }
+    const normalizedCustomerPhone = normalizeWhatsAppPhone(customerPhone);
+    const phoneWarning = !customerPhone.trim()
+      ? "El cobro se guardó, pero no se indicó un teléfono del cliente."
+      : !normalizedCustomerPhone
+        ? "El cobro se guardó, pero el teléfono ingresado no es válido para WhatsApp."
+        : "";
 
     let expiresAtIso: string | undefined;
     if (expiresAt) {
@@ -403,10 +1047,19 @@ export default function Dashboard({
     const input: CreatePaymentLinkInput = {
       agency_id: selectedAgencyId,
       customer_name: customerName,
-      customer_phone: customerPhone || undefined,
+      customer_phone: customerPhone,
       customer_email: customerEmail || undefined,
       description: description || undefined,
+      reservation_note: reservationNote || undefined,
+      message_language: messageLanguage,
+      public_base_url:
+        configuredAppUrl || clientOrigin || window.location.origin,
       currency,
+      market,
+      wetravel_link: weTravelLink,
+      handypay_link: handyPayLink,
+      pagadito_link: pagaditoLink,
+      binance_pay_link: binancePayLink,
       amount,
       expires_at: expiresAtIso,
       status: initialStatus,
@@ -421,14 +1074,47 @@ export default function Dashboard({
       }
 
       const newPayment = dashboardPayment(result.data);
+      setCreatedPayment(newPayment);
+      setCreatedPaymentContact({
+        email: customerEmail.trim(),
+        agencyName:
+          selectableAgencies.find((agency) => agency.id === selectedAgencyId)
+            ?.name ?? "Agencia",
+        reservationNote: reservationNote.trim(),
+        language: messageLanguage,
+      });
+      setWhatsAppMessageDraft(
+        getWhatsAppMessage(newPayment, appBaseUrl) ?? "",
+      );
+      if (result.data.whatsapp_url) {
+        setWhatsAppFeedback(
+          "Teléfono válido. Revisa o edita el mensaje antes de abrir WhatsApp.",
+        );
+      } else {
+        setWhatsAppFeedback(
+          phoneWarning ||
+            "El cobro se guardó, pero no se pudo generar el enlace de WhatsApp.",
+        );
+      }
       setPayments((current) => [newPayment, ...current].slice(0, 50));
+      if (paymentPageOffset === 0) {
+        setManagedPayments((current) => [newPayment, ...current].slice(0, 50));
+      }
+      setManagedPaymentCount((current) => current + 1);
       setCustomerName("");
       setCustomerPhone("");
       setCustomerEmail("");
       setDescription("");
+      setReservationNote("");
       setAmount("");
-      setExpiresAt("");
-      setInitialStatus("pending");
+      if (!createAnother) {
+        setWeTravelLink("");
+        setHandyPayLink("");
+        setPagaditoLink("");
+        setBinancePayLink("");
+        setExpiresAt("");
+        setInitialStatus("pending");
+      }
       showNotice("Enlace de pago creado correctamente");
     } catch (error) {
       setPaymentError(
@@ -441,21 +1127,414 @@ export default function Dashboard({
     }
   }
 
-  async function copyWhatsApp(payment: Payment) {
-    const message = getWhatsAppMessage(
-      payment,
-      configuredAppUrl || window.location.origin,
+  function filtersForWorkspace(
+    filters: PaymentLinkFilters,
+    selectedWorkspace = workspaceId,
+  ): PaymentLinkFilters {
+    return {
+      ...filters,
+      agency_id: selectedWorkspace === "matrix" ? "all" : selectedWorkspace,
+    };
+  }
+
+  async function loadPaymentPage(
+    offset: number,
+    filters = paymentFilters,
+    selectedWorkspace = workspaceId,
+  ) {
+    setPaymentPageError("");
+    setPaymentPagePending(true);
+    try {
+      const result = await loadPaymentLinksPageAction(
+        offset,
+        filtersForWorkspace(filters, selectedWorkspace),
+      );
+      if (!result.ok) {
+        setPaymentPageError(result.error);
+        return;
+      }
+
+      setManagedPayments(result.data.map(dashboardManagedPayment));
+      setManagedPaymentCount(result.count);
+      setPaymentPageOffset(offset);
+    } catch (error) {
+      setPaymentPageError(
+        error instanceof Error
+          ? error.message
+          : "No se pudieron consultar los enlaces de pago.",
+      );
+    } finally {
+      setPaymentPagePending(false);
+    }
+  }
+
+  function updatePaymentFilter(
+    key: "status" | "currency" | "market",
+    value: string,
+  ) {
+    const nextFilters: PaymentLinkFilters = { ...paymentFilters };
+    if (key === "status") {
+      nextFilters.status = value as PaymentLinkFilters["status"];
+    } else if (key === "currency") {
+      nextFilters.currency = value as PaymentLinkFilters["currency"];
+    } else {
+      nextFilters.market = value as PaymentLinkFilters["market"];
+    }
+    setPaymentFilters(nextFilters);
+    void loadPaymentPage(0, nextFilters);
+  }
+
+  async function duplicatePayment(payment: Payment) {
+    setDuplicatePendingId(payment.id);
+    setPaymentPageError("");
+    try {
+      const result = await duplicatePaymentLinkAction(payment.id);
+      if (!result.ok) {
+        setPaymentPageError(result.error);
+        return;
+      }
+      const duplicate = dashboardPayment(result.data);
+      setPayments((current) => [duplicate, ...current].slice(0, 50));
+      setManagedPaymentCount((current) => current + 1);
+      showNotice("Cobro duplicado como un nuevo enlace pendiente");
+      await loadPaymentPage(0, paymentFilters);
+    } catch (error) {
+      setPaymentPageError(
+        error instanceof Error ? error.message : "No se pudo duplicar el cobro.",
+      );
+    } finally {
+      setDuplicatePendingId("");
+    }
+  }
+
+  async function cancelPayment(paymentId: string) {
+    setCancelPaymentPendingId(paymentId);
+    setCancelPaymentError("");
+    try {
+      const result = await cancelPaymentLinkAction(paymentId);
+      if (!result.ok) {
+        setCancelPaymentError(result.error);
+        return;
+      }
+      setPayments((current) =>
+        current.map((payment) =>
+          payment.id === result.id
+            ? { ...payment, status: "Cancelado" }
+            : payment,
+        ),
+      );
+      setManagedPayments((current) =>
+        current.map((payment) =>
+          payment.id === result.id
+            ? { ...payment, status: "Cancelado" }
+            : payment,
+        ),
+      );
+      setCreatedPayment((current) =>
+        current?.id === result.id ? null : current,
+      );
+      showNotice("Link cancelado; se conserva en el historial");
+    } catch (error) {
+      setCancelPaymentError(
+        error instanceof Error ? error.message : "No se pudo cancelar el link.",
+      );
+    } finally {
+      setCancelPaymentPendingId("");
+    }
+  }
+
+  async function exportPaymentsCsv() {
+    setExportError("");
+    setExportPending(true);
+    try {
+      const result = await exportPaymentLinksCsvAction(
+        filtersForWorkspace(paymentFilters),
+      );
+      if (!result.ok) {
+        setExportError(result.error);
+        return;
+      }
+      downloadCsv(result.csv, "integratpay-cobros.csv");
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : "No se pudo exportar el CSV.",
+      );
+    } finally {
+      setExportPending(false);
+    }
+  }
+
+  function exportSummaryCsv() {
+    const rows: (string | number)[][] = [
+      ["Tipo", "Moneda", "Pendientes", "Importe pendiente", "Pagados", "Importe pagado"],
+      ["Agencias visibles", "", matrixSummary.agencyCount, "", "", ""],
+      ...(["USD", "DOP", "EUR"] as PaymentCurrency[]).map((currency) => {
+        const totals = matrixSummary.currencies[currency];
+        return [
+          "Resumen",
+          currency,
+          totals.pendingCount,
+          totals.pendingAmount.toFixed(2),
+          totals.paidCount,
+          totals.paidAmount.toFixed(2),
+        ];
+      }),
+    ];
+    downloadCsv(
+      rows.map((row) => row.map(csvEscape).join(",")).join("\r\n"),
+      "integratpay-resumen.csv",
     );
+  }
+
+  function downloadCsv(csv: string, filename: string) {
+    const url = URL.createObjectURL(
+      new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }),
+    );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function copyPublicLink(payment: Payment) {
+    const url = getPublicPaymentUrl(payment, appBaseUrl);
+    try {
+      await navigator.clipboard.writeText(url);
+      recordPaymentChannel(payment.id, "link", "copied");
+      showNotice("Enlace público copiado");
+    } catch {
+      showNotice("No se pudo copiar. Revisa los permisos del navegador");
+    }
+  }
+
+  function saveBrandLogo(key: string, value: string) {
+    const trimmedValue = value.trim();
+    if (trimmedValue && !isValidHttpsUrl(trimmedValue)) {
+      setLogoError("El logotipo debe ser una URL HTTPS válida.");
+      return false;
+    }
+    const nextLogos = { ...logoUrls };
+    if (trimmedValue) nextLogos[key] = trimmedValue;
+    else delete nextLogos[key];
+    try {
+      window.localStorage.setItem("integratpay:brand-logos", JSON.stringify(nextLogos));
+      window.dispatchEvent(new Event("integratpay:brand-logos"));
+      setLogoError("");
+      return true;
+    } catch {
+      setLogoError(
+        "No se pudo guardar el logotipo en este navegador. No se cambiaron los datos de Supabase.",
+      );
+      return false;
+    }
+  }
+
+  function persistReadNotifications(readIds: string[]) {
+    try {
+      window.localStorage.setItem(
+        "integratpay:read-notifications",
+        JSON.stringify(readIds),
+      );
+      window.dispatchEvent(new Event("integratpay:read-notifications"));
+    } catch {
+      showNotice("No se pudo guardar el estado leído en este navegador");
+    }
+  }
+
+  function markNotificationRead(id: string) {
+    persistReadNotifications([...new Set([...notificationReadIds, id])]);
+  }
+
+  function markAllNotificationsRead() {
+    persistReadNotifications([
+      ...new Set([...notificationReadIds, ...notifications.map((item) => item.id)]),
+    ]);
+  }
+
+  function selectWorkspace(id: string) {
+    setWorkspaceId(id);
+    setWorkspaceMenuOpen(false);
+    setActiveSection(id === "matrix" ? "Resumen" : "Cobros");
+    setQuery("");
+    setPaymentPageOffset(0);
+    void loadPaymentPage(0, paymentFilters, id);
+  }
+
+  async function inviteMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTeamActionError("");
+    setTeamActionPending(true);
+    try {
+      const result = await inviteTeamMemberAction({
+        email: inviteEmail,
+        role: inviteRole,
+        agency_id: inviteRole === "matrix_admin" ? null : inviteAgencyId || null,
+      });
+      setTeamActionError(result.error);
+    } catch (error) {
+      setTeamActionError(
+        error instanceof Error ? error.message : "No se pudo enviar la invitación.",
+      );
+    } finally {
+      setTeamActionPending(false);
+    }
+  }
+
+  function openTeamMemberEditor(member: MatrixTeamMember) {
+    setEditingTeamMember(member);
+    setMemberRole(
+      member.role === "matrix_admin" ||
+        member.role === "agency_owner" ||
+        member.role === "agency_employee"
+        ? member.role
+        : "agency_employee",
+    );
+    setMemberAgencyId(member.agencyId ?? "");
+    setMemberActive(member.active);
+    setTeamActionError("");
+  }
+
+  async function saveTeamMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingTeamMember) return;
+    setTeamActionError("");
+    setTeamActionPending(true);
+    try {
+      const result = await updateTeamMemberAction({
+        id: editingTeamMember.id,
+        role: memberRole,
+        agency_id: memberRole === "matrix_admin" ? null : memberAgencyId || null,
+        active: memberActive,
+      });
+      if (!result.ok) {
+        setTeamActionError(result.error);
+        return;
+      }
+      const agency = agencies.find((item) => item.id === result.data.agency_id);
+      setTeamMembersState((current) =>
+        current.map((member) =>
+          member.id === editingTeamMember.id
+            ? {
+                ...member,
+                role: result.data.role,
+                agencyId: result.data.agency_id,
+                agencyName: result.data.agency_id
+                  ? agency?.name ?? "Agencia asignada, no visible por RLS"
+                  : "Matriz / Sin agencia",
+                active: result.data.active,
+              }
+            : member,
+        ),
+      );
+      setEditingTeamMember(null);
+      showNotice("Perfil del equipo actualizado");
+    } catch (error) {
+      setTeamActionError(
+        error instanceof Error ? error.message : "No se pudo guardar el perfil.",
+      );
+    } finally {
+      setTeamActionPending(false);
+    }
+  }
+
+  function openPaymentLinkEditor(payment: Payment) {
+    setPaymentLinkEdit(payment);
+    setEditMarket(payment.market ?? "usa");
+    setEditWeTravelLink(payment.wetravelLink ?? "");
+    setEditHandyPayLink(payment.handyPayLink ?? "");
+    setEditPagaditoLink(payment.pagaditoLink ?? "");
+    setEditBinancePayLink(payment.binancePayLink ?? "");
+    setEditError("");
+  }
+
+  async function savePaymentLinks(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!paymentLinkEdit) return;
+
+    setEditError("");
+    setEditPending(true);
+    try {
+      const result = await updatePaymentLinksAction({
+        id: paymentLinkEdit.id,
+        market: editMarket,
+        wetravel_link: editWeTravelLink,
+        handypay_link: editHandyPayLink,
+        pagadito_link: editPagaditoLink,
+        binance_pay_link: editBinancePayLink,
+      });
+      if (!result.ok) {
+        setEditError(result.error);
+        return;
+      }
+
+      setPayments((current) =>
+        current.map((payment) =>
+          payment.id === result.data.id
+            ? {
+                ...payment,
+                market: result.data.market,
+                wetravelLink: result.data.wetravel_link,
+                handyPayLink: result.data.handypay_link,
+                pagaditoLink: result.data.pagadito_link,
+                binancePayLink: result.data.binance_pay_link,
+              }
+            : payment,
+        ),
+      );
+      setManagedPayments((current) =>
+        current.map((payment) =>
+          payment.id === result.data.id
+            ? {
+                ...payment,
+                market: result.data.market,
+                wetravelLink: result.data.wetravel_link,
+                handyPayLink: result.data.handypay_link,
+                pagaditoLink: result.data.pagadito_link,
+                binancePayLink: result.data.binance_pay_link,
+              }
+            : payment,
+        ),
+      );
+      setPaymentLinkEdit(null);
+      showNotice("Opciones de pago actualizadas");
+    } catch (error) {
+      setEditError(
+        error instanceof Error
+          ? error.message
+          : "No se pudieron guardar las opciones de pago.",
+      );
+    } finally {
+      setEditPending(false);
+    }
+  }
+
+  async function copyWhatsApp(payment: Payment, messageOverride?: string) {
+    const message =
+      messageOverride ??
+      getWhatsAppMessage(payment, configuredAppUrl || window.location.origin);
     if (!message) {
       showNotice("Este enlace no tiene un mensaje de WhatsApp guardado.");
       return;
     }
     try {
       await navigator.clipboard.writeText(message);
+      recordPaymentChannel(payment.id, "whatsapp", "copied");
       showNotice("Mensaje copiado. Ya puedes pegarlo en WhatsApp");
     } catch {
       showNotice("No se pudo copiar. Revisa los permisos del navegador");
     }
+  }
+
+  function resendWhatsApp(payment: Payment, messageOverride?: string) {
+    const href = getWhatsAppHref(payment, appBaseUrl, messageOverride);
+    if (!href) {
+      showNotice("El teléfono guardado no es válido o el mensaje no está disponible.");
+      return;
+    }
+    window.open(href, "_blank", "noopener,noreferrer");
+    recordPaymentChannel(payment.id, "whatsapp", "opened");
+    showNotice("Si WhatsApp no se abrió, permite popups y vuelve a intentarlo.");
   }
 
   const isEmployee = role === "employee";
@@ -466,16 +1545,51 @@ export default function Dashboard({
           <BrandMark /><span>integrat<span className="brand-pay">pay</span></span>
         </a>
         <div className="workspace-label">ESPACIO DE TRABAJO</div>
-        <button className="workspace-switch" type="button">
-          <Avatar initials={role === "admin" ? "IC" : "BT"} color={role === "admin" ? "#0e9f83" : agencyColor} size="small" />
-          <span><strong>{role === "admin" ? "IntegratCore" : agencyName}</strong><small>{role === "admin" ? "Matriz" : "Agencia"}</small></span>
-          <Icon name="chevron" size={15} />
-        </button>
+        <div className="workspace-control">
+          <button
+            className="workspace-switch"
+            type="button"
+            aria-expanded={workspaceMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setWorkspaceMenuOpen((open) => !open)}
+          >
+            {workspaceId === "matrix" ? (
+              <WorkspaceAvatar imageUrl={logoUrls.workspace} />
+            ) : (
+              <Avatar
+                initials={currentAgency?.initials ?? "AG"}
+                color={agencyColor}
+                size="small"
+                imageUrl={logoUrls[workspaceId]}
+              />
+            )}
+            <span><strong>{workspaceId === "matrix" ? "IntegratCore" : agencyName}</strong><small>{workspaceId === "matrix" ? "Matriz" : "Agencia"}</small></span>
+            <Icon name="chevron" size={15} />
+          </button>
+          {workspaceMenuOpen && (
+            <div className="workspace-menu" role="menu" aria-label="Espacios de trabajo">
+              <button type="button" role="menuitemradio" aria-checked={workspaceId === "matrix"} onClick={() => selectWorkspace("matrix")}>
+                <WorkspaceAvatar imageUrl={logoUrls.workspace} />
+                <span><strong>IntegratCore</strong><small>Matriz</small></span>
+              </button>
+              {agencies.filter((agency) => agency.active).map((agency) => (
+                <button type="button" role="menuitemradio" aria-checked={workspaceId === agency.id} key={agency.id} onClick={() => selectWorkspace(agency.id)}>
+                  <Avatar initials={agency.initials} color={agency.color} size="small" imageUrl={logoUrls[agency.id]} />
+                  <span><strong>{agency.name}</strong><small>Agencia</small></span>
+                </button>
+              ))}
+              {!agencies.some((agency) => agency.active) && <p>No hay agencias activas visibles.</p>}
+            </div>
+          )}
+        </div>
         <div className="nav-label">MENÚ PRINCIPAL</div>
         <nav className="sidebar-nav" aria-label="Navegación principal">
           <button className={`nav-item ${activeSection === "Resumen" ? "nav-active" : ""}`} onClick={() => setActiveSection("Resumen")}><Icon name="grid" /><span>Resumen</span></button>
           {role === "admin" ? (
-            <button className={`nav-item ${activeSection === "Agencias" ? "nav-active" : ""}`} onClick={() => setActiveSection("Agencias")}><Icon name="building" /><span>Agencias</span><span className="nav-count">{agencies.length}</span></button>
+            <>
+              <button className={`nav-item ${activeSection === "Agencias" ? "nav-active" : ""}`} onClick={() => setActiveSection("Agencias")}><Icon name="building" /><span>Agencias</span><span className="nav-count">{agencies.length}</span></button>
+              <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => setActiveSection("Cobros")}><Icon name="receipt" /><span>Cobros</span><span className="nav-count">{payments.length}</span></button>
+            </>
           ) : (
             <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => setActiveSection("Cobros")}><Icon name="receipt" /><span>Mis cobros</span></button>
           )}
@@ -484,9 +1598,9 @@ export default function Dashboard({
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card"><div className="help-icon"><Icon name="spark" size={17} /></div><strong>¿Necesitas ayuda?</strong><p>Estamos aquí para ayudarte.</p><button type="button" onClick={() => showNotice("Pronto podrás contactar a soporte")}>Contactar soporte <Icon name="arrow" size={14} /></button></div>
-          <button className="profile-button" type="button">
-            <span className="profile-avatar">{role === "admin" ? administratorInitials : role === "owner" ? "AR" : "LC"}</span>
-            <span><strong>{role === "admin" ? administratorName : role === "owner" ? "Andrés Rojas" : "Lucía Castro"}</strong><small>{role === "admin" ? profile.email || roleLabels[role] : roleLabels[role]}</small></span>
+          <button className="profile-button" type="button" onClick={() => setProfileDialogOpen(true)}>
+            <span className="profile-avatar">{administratorInitials || "NR"}</span>
+            <span><strong>{administratorName}</strong><small>{profile.email || roleLabels[role]}</small></span>
             <Icon name="more" size={18} />
           </button>
         </div>
@@ -494,12 +1608,12 @@ export default function Dashboard({
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb"><span>IntegratPay</span><Icon name="chevron" size={14} /><strong>{role === "admin" ? "Administración" : agencyName}</strong></div>
+          <div className="breadcrumb"><span>IntegratPay</span><Icon name="chevron" size={14} /><strong>{role === "admin" && workspaceId === "matrix" ? "Administración" : agencyName}</strong></div>
           <div className="topbar-actions">
             {process.env.NODE_ENV === "development" && (
               <div className="role-picker">
                 <span>Vista de prueba</span>
-                <select aria-label="Cambiar vista de rol" value={role} onChange={(event) => { setRole(event.target.value as Role); setActiveSection("Resumen"); }}>
+                <select aria-label="Cambiar vista de rol" value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setActiveSection("Resumen"); if (nextRole !== "admin") { const previewAgency = currentAgency ?? agencies.find((agency) => agency.active); if (previewAgency) setWorkspaceId(previewAgency.id); } }}>
                   <option value="admin">Administrador Matriz</option>
                   <option value="owner">Dueño de Agencia</option>
                   <option value="employee">Empleado de Agencia</option>
@@ -507,10 +1621,67 @@ export default function Dashboard({
                 <Icon name="chevron" size={14} />
               </div>
             )}
-            <LogoutButton />
-            <button className="icon-button notification-button" type="button" aria-label="Notificaciones" onClick={() => showNotice("No tienes notificaciones nuevas")}><Icon name="bell" /><span /></button>
+            <div className="popover-anchor">
+              <button
+                className="icon-button notification-button"
+                type="button"
+                aria-label={`Notificaciones, ${unreadNotificationCount} sin leer`}
+                aria-expanded={notificationsOpen}
+                onClick={() => {
+                  setNotificationsOpen((open) => !open);
+                  setProfileMenuOpen(false);
+                }}
+              >
+                <Icon name="bell" />
+                {unreadNotificationCount > 0 && <span />}
+              </button>
+              {notificationsOpen && (
+                <section className="popover notification-popover" aria-label="Bandeja de notificaciones">
+                  <div className="popover-heading">
+                    <div><strong>Notificaciones</strong><small>{unreadNotificationCount ? `${unreadNotificationCount} sin leer` : "Todo al día"}</small></div>
+                    <button type="button" onClick={markAllNotificationsRead} disabled={!unreadNotificationCount}>Marcar todo leído</button>
+                  </div>
+                  {notifications.length ? (
+                    <ul>
+                      {notifications.map((item) => {
+                        const isRead = notificationReadIds.includes(item.id);
+                        return (
+                          <li key={item.id} className={isRead ? "notification-read" : ""}>
+                            <span className="notification-indicator" />
+                            <div><strong>{item.title}</strong><small>{item.detail}</small><small>{item.date}</small></div>
+                            {!isRead && <button type="button" onClick={() => markNotificationRead(item.id)}>Leída</button>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : <p className="popover-empty">No hay notificaciones por ahora.</p>}
+                </section>
+              )}
+            </div>
             <span className="topbar-divider" />
-            <div className="account-chip" title={profile.email ?? undefined}><span className="profile-avatar">{role === "admin" ? administratorInitials : role === "owner" ? "AR" : "LC"}</span><Icon name="chevron" size={14} /></div>
+            <div className="popover-anchor">
+              <button
+                className="account-chip"
+                type="button"
+                aria-label={`Perfil de ${administratorName}`}
+                title={profile.email ?? undefined}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setProfileMenuOpen((open) => !open);
+                  setNotificationsOpen(false);
+                }}
+              >
+                <span className="profile-avatar">{administratorInitials || "NR"}</span><Icon name="chevron" size={14} />
+              </button>
+              {profileMenuOpen && (
+                <div className="popover profile-popover" role="menu" aria-label="Opciones de perfil">
+                  <div className="profile-popover-heading"><span className="profile-avatar">{administratorInitials || "NR"}</span><span><strong>{administratorName}</strong><small>{profile.email ?? "Correo no disponible"}</small></span></div>
+                  <button type="button" role="menuitem" onClick={() => { setProfileDialogOpen(true); setProfileMenuOpen(false); }}>Mi perfil</button>
+                  <LogoutButton />
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -526,14 +1697,47 @@ export default function Dashboard({
               allAgencies={agencies}
               query={query}
               setQuery={setQuery}
-              onCreate={() => setModal("agency")}
+              onCreate={() => {
+                setAgencyCreationError("");
+                setModal("agency");
+              }}
               section={activeSection}
               administratorName={administratorName}
               summary={matrixSummary}
-              teamMembers={teamMembers}
+              teamMembers={teamMembersState}
               teamAccessError={teamAccessError}
-              matrixAgencySettings={matrixAgencySettings}
-              recentPayments={initialPayments}
+              recentPayments={payments}
+              managedPayments={managedPayments}
+              managedPaymentCount={managedPaymentCount}
+              paymentPageOffset={paymentPageOffset}
+              paymentPagePending={paymentPagePending}
+              paymentPageError={paymentPageError}
+              onPaymentPageChange={loadPaymentPage}
+              onEditPayment={openPaymentLinkEditor}
+              paymentFilters={paymentFilters}
+              onPaymentFilterChange={updatePaymentFilter}
+              onDuplicatePayment={duplicatePayment}
+              duplicatePendingId={duplicatePendingId}
+              onCopyPublicLink={copyPublicLink}
+              onViewPayment={setPaymentDetail}
+              onExportPayments={exportPaymentsCsv}
+              onExportSummary={exportSummaryCsv}
+              exportPending={exportPending}
+              exportError={exportError}
+              agencyStatusFilter={agencyStatusFilter}
+              onAgencyStatusFilterChange={setAgencyStatusFilter}
+              logoUrls={logoUrls}
+              logoError={visibleLogoError}
+              onSaveBrandLogo={saveBrandLogo}
+              onInviteMember={() => {
+                setTeamDialogOpen(true);
+                setTeamActionError("");
+                setInviteEmail("");
+                setInviteRole("agency_employee");
+                setInviteAgencyId(selectableAgencies[0]?.id ?? "");
+              }}
+              onEditTeamMember={openTeamMemberEditor}
+              teamActionError={teamActionError}
             />
           ) : role === "owner" ? (
             <OwnerView
@@ -542,9 +1746,9 @@ export default function Dashboard({
               payments={payments}
               paidVolume={paidVolume}
               pendingVolume={pendingVolume}
-              commission={commission}
               profileAgencySetting={profileAgencySetting}
               profileAgencyConfigError={profileAgencyConfigError}
+              agencyLogoUrl={logoUrls[profileAgencySetting?.id ?? ""] ?? null}
               section={activeSection}
             />
           ) : (
@@ -552,6 +1756,18 @@ export default function Dashboard({
               agencies={selectableAgencies}
               payments={payments}
               selectedAgencyId={selectedAgencyId}
+              selectedAgencyName={
+                selectableAgencies.find(
+                  (agency) => agency.id === selectedAgencyId,
+                )?.name ?? ""
+              }
+              agencyLogoUrl={logoUrls[selectedAgencyId] ?? null}
+              agencyLogoError={logoError}
+              onSaveAgencyLogo={(value) =>
+                selectedAgencyId
+                  ? saveBrandLogo(selectedAgencyId, value)
+                  : false
+              }
               setSelectedAgencyId={setSelectedAgencyId}
               customerName={customerName}
               setCustomerName={setCustomerName}
@@ -561,24 +1777,45 @@ export default function Dashboard({
               setCustomerEmail={setCustomerEmail}
               description={description}
               setDescription={setDescription}
+              reservationNote={reservationNote}
+              setReservationNote={setReservationNote}
+              messageLanguage={messageLanguage}
+              setMessageLanguage={setMessageLanguage}
               currency={currency}
               setCurrency={setCurrency}
+              market={market}
+              setMarket={setMarket}
+              weTravelLink={weTravelLink}
+              setWeTravelLink={setWeTravelLink}
+              handyPayLink={handyPayLink}
+              setHandyPayLink={setHandyPayLink}
+              pagaditoLink={pagaditoLink}
+              setPagaditoLink={setPagaditoLink}
+              binancePayLink={binancePayLink}
+              setBinancePayLink={setBinancePayLink}
               amount={amount}
               setAmount={setAmount}
               expiresAt={expiresAt}
               setExpiresAt={setExpiresAt}
               initialStatus={initialStatus}
               setInitialStatus={setInitialStatus}
-              selectedAgency={selectedAgency}
-              previewAmountCents={previewAmountCents}
-              previewCommissionCents={previewCommissionCents}
-              previewNetCents={previewNetCents}
-              previewValid={previewValid}
               paymentPending={paymentPending}
               paymentError={paymentError}
+              createdPayment={createdPayment}
+              createdPaymentContact={createdPaymentContact}
+              whatsAppMessageDraft={whatsAppMessageDraft}
+              setWhatsAppMessageDraft={setWhatsAppMessageDraft}
+              whatsAppFeedback={whatsAppFeedback}
+              lastPaymentChannels={lastPaymentChannels}
+              onRecordPaymentChannel={recordPaymentChannel}
+              cancelPaymentPendingId={cancelPaymentPendingId}
+              cancelPaymentError={cancelPaymentError}
+              onCancelPayment={cancelPayment}
               appBaseUrl={appBaseUrl}
               onCreate={createPayment}
               onCopy={copyWhatsApp}
+              onCopyLink={copyPublicLink}
+              onResendWhatsApp={resendWhatsApp}
               section={activeSection}
             />
           )}
@@ -586,17 +1823,152 @@ export default function Dashboard({
       </main>
 
       {modal === "agency" && (
-        <Modal title="Crear una agencia" subtitle="Configura el espacio de trabajo de una nueva agencia." onClose={() => setModal(null)}>
-          <form className="modal-form" onSubmit={createAgency}>
-            <label>Nombre comercial<input name="name" placeholder="Ej. Costa Rica Tours" required autoFocus /></label>
-            <div className="form-row">
-              <label>Color principal<span className="color-field"><input name="color" type="color" defaultValue="#0e9f83" /><span>Elige el color de marca</span></span></label>
-              <label>Comisión de plataforma<span className="input-suffix"><input value="1.5" readOnly /><span>%</span></span></label>
+        <Modal
+          title="Crear una agencia"
+          subtitle="Configura el espacio de trabajo y los datos básicos de registro."
+          className="agency-creation-modal"
+          onClose={() => !agencyCreationPending && setModal(null)}
+        >
+          <AgencyCreationForm
+            pending={agencyCreationPending}
+            error={agencyCreationError}
+            onSubmit={createAgency}
+            onCancel={() => setModal(null)}
+          />
+        </Modal>
+      )}
+
+      {paymentLinkEdit && (
+        <Modal
+          title={`Opciones de pago · ${paymentLinkEdit.reservation}`}
+          subtitle="Enlaces guardados para esta reserva. Si quedan vacíos, se usarán los valores por defecto."
+          onClose={() => !editPending && setPaymentLinkEdit(null)}
+        >
+          <form className="modal-form" onSubmit={savePaymentLinks}>
+            <label htmlFor="edit-payment-market">Mercado
+              <select
+                id="edit-payment-market"
+                value={editMarket}
+                onChange={(event) => setEditMarket(event.target.value as PaymentMarket)}
+                disabled={editPending}
+              >
+                <option value="colombia">Colombia</option>
+                <option value="usa">Estados Unidos</option>
+                <option value="europa">Europa</option>
+              </select>
+            </label>
+            <label htmlFor="edit-wetravel-link">Enlace individual de WeTravel
+              <input id="edit-wetravel-link" type="url" value={editWeTravelLink} onChange={(event) => setEditWeTravelLink(event.target.value)} placeholder="https://" disabled={editPending} />
+            </label>
+            <label htmlFor="edit-binance-link">Enlace individual de Binance Pay
+              <input id="edit-binance-link" type="url" value={editBinancePayLink} onChange={(event) => setEditBinancePayLink(event.target.value)} placeholder="https://" disabled={editPending} />
+            </label>
+            <label htmlFor="edit-handypay-link">Enlace individual de HandyPay
+              <input id="edit-handypay-link" type="url" value={editHandyPayLink} onChange={(event) => setEditHandyPayLink(event.target.value)} placeholder="https://" disabled={editPending} />
+            </label>
+            <label htmlFor="edit-pagadito-link">Enlace individual de Pagadito
+              <input id="edit-pagadito-link" type="url" value={editPagaditoLink} onChange={(event) => setEditPagaditoLink(event.target.value)} placeholder="https://" disabled={editPending} />
+            </label>
+            {editError && <p className="login-error" role="alert">{editError}</p>}
+            <div className="modal-actions">
+              <button className="button-secondary" type="button" onClick={() => setPaymentLinkEdit(null)} disabled={editPending}>Cancelar</button>
+              <button className="button-primary" type="submit" disabled={editPending}>{editPending ? "Guardando..." : "Guardar enlaces"}</button>
             </div>
-            <label>Logo de la agencia<span className="upload-field"><Icon name="upload" /><span><strong>Subir logo</strong><small>PNG o JPG, hasta 2 MB</small></span><input type="file" accept="image/png,image/jpeg" aria-label="Subir logo de la agencia" /></span></label>
-            <div className="modal-note"><span className="secure-dot" />Tilopay quedará preparado. WeTravel y Binance Pay estarán apagados.</div>
-            <div className="modal-actions"><button className="button-secondary" type="button" onClick={() => setModal(null)}>Cancelar</button><button className="button-primary" type="submit">Crear agencia <Icon name="arrow" size={15} /></button></div>
           </form>
+        </Modal>
+      )}
+
+      {teamDialogOpen && (
+        <Modal
+          title="Invitar miembro"
+          subtitle="Asigna un rol y, si aplica, una agencia."
+          onClose={() => !teamActionPending && setTeamDialogOpen(false)}
+        >
+          <form className="modal-form" onSubmit={inviteMember}>
+            <label htmlFor="invite-email">Correo electrónico
+              <input id="invite-email" type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required disabled={teamActionPending} />
+            </label>
+            <label htmlFor="invite-role">Rol
+              <select id="invite-role" value={inviteRole} onChange={(event) => setInviteRole(event.target.value as TeamRole)} disabled={teamActionPending}>
+                <option value="agency_employee">Empleado de agencia</option>
+                <option value="agency_owner">Dueño de agencia</option>
+                <option value="matrix_admin">Administrador Matriz</option>
+              </select>
+            </label>
+            {inviteRole !== "matrix_admin" && (
+              <label htmlFor="invite-agency">Agencia
+                <select id="invite-agency" value={inviteAgencyId} onChange={(event) => setInviteAgencyId(event.target.value)} required disabled={teamActionPending || !selectableAgencies.length}>
+                  <option value="">Selecciona una agencia</option>
+                  {selectableAgencies.map((agency) => <option key={agency.id} value={agency.id}>{agency.name}</option>)}
+                </select>
+              </label>
+            )}
+            <p className="matrix-readonly-note">El proyecto aún no incluye un servicio de invitaciones seguro. El formulario no creará cuentas ni enviará correos hasta que exista una Edge Function/RPC autorizada.</p>
+            {teamActionError && <p className="login-error" role="alert">{teamActionError}</p>}
+            <div className="modal-actions"><button className="button-secondary" type="button" onClick={() => setTeamDialogOpen(false)} disabled={teamActionPending}>Cerrar</button><button className="button-primary" type="submit" disabled={teamActionPending || (inviteRole !== "matrix_admin" && !selectableAgencies.length)}>{teamActionPending ? "Validando..." : "Comprobar disponibilidad"}</button></div>
+          </form>
+        </Modal>
+      )}
+
+      {editingTeamMember && (
+        <Modal
+          title={`Gestionar · ${editingTeamMember.fullName?.trim() || editingTeamMember.email || "Miembro"}`}
+          subtitle="Los cambios se intentan con tu sesión y están protegidos por RLS."
+          onClose={() => !teamActionPending && setEditingTeamMember(null)}
+        >
+          <form className="modal-form" onSubmit={saveTeamMember}>
+            <label htmlFor="member-role">Rol
+              <select id="member-role" value={memberRole} onChange={(event) => setMemberRole(event.target.value as TeamRole)} disabled={teamActionPending}>
+                <option value="agency_employee">Empleado de agencia</option>
+                <option value="agency_owner">Dueño de agencia</option>
+                <option value="matrix_admin">Administrador Matriz</option>
+              </select>
+            </label>
+            {memberRole !== "matrix_admin" && (
+              <label htmlFor="member-agency">Agencia
+                <select id="member-agency" value={memberAgencyId} onChange={(event) => setMemberAgencyId(event.target.value)} required disabled={teamActionPending}>
+                  <option value="">Selecciona una agencia activa</option>
+                  {selectableAgencies.map((agency) => <option key={agency.id} value={agency.id}>{agency.name}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="checkbox-field"><input type="checkbox" checked={memberActive} onChange={(event) => setMemberActive(event.target.checked)} disabled={teamActionPending} /> Perfil activo</label>
+            {teamActionError && <p className="login-error" role="alert">{teamActionError}</p>}
+            <div className="modal-actions"><button className="button-secondary" type="button" onClick={() => setEditingTeamMember(null)} disabled={teamActionPending}>Cancelar</button><button className="button-primary" type="submit" disabled={teamActionPending}>{teamActionPending ? "Guardando..." : "Guardar cambios"}</button></div>
+          </form>
+        </Modal>
+      )}
+
+      {paymentDetail && (
+        <Modal
+          title={`Detalle del cobro · ${paymentDetail.reservation}`}
+          subtitle="Vista administrativa sin datos de contacto ni desglose de comisión."
+          onClose={() => setPaymentDetail(null)}
+        >
+          <dl className="payment-detail-list">
+            <div><dt>Estado</dt><dd>{paymentDetail.status}</dd></div>
+            <div><dt>Importe</dt><dd>{formatPaymentCurrency(paymentDetail.amount, paymentDetail.currency)}</dd></div>
+            <div><dt>Mercado</dt><dd>{paymentDetail.market ?? "No especificado"}</dd></div>
+            <div><dt>Fecha de creación</dt><dd>{paymentDetail.date}</dd></div>
+            <div><dt>Referencia</dt><dd>{paymentDetail.reservation}</dd></div>
+          </dl>
+          <div className="modal-actions"><button className="button-secondary" type="button" onClick={() => void copyPublicLink(paymentDetail)}><Icon name="copy" size={14} />Copiar enlace público</button><button className="button-primary" type="button" onClick={() => setPaymentDetail(null)}>Cerrar</button></div>
+        </Modal>
+      )}
+
+      {profileDialogOpen && (
+        <Modal
+          title="Mi perfil"
+          subtitle="Perfil consultado con la sesión actual."
+          onClose={() => setProfileDialogOpen(false)}
+        >
+          <dl className="payment-detail-list">
+            <div><dt>Nombre</dt><dd>{administratorName}</dd></div>
+            <div><dt>Correo</dt><dd>{profile.email ?? "No disponible"}</dd></div>
+            <div><dt>Vista</dt><dd>{roleLabels[role]}</dd></div>
+          </dl>
+          <p className="matrix-readonly-note">El perfil se muestra en solo lectura porque no hay un permiso de actualización confirmado.</p>
+          <div className="profile-dialog-actions"><LogoutButton /><button className="button-primary" type="button" onClick={() => setProfileDialogOpen(false)}>Cerrar</button></div>
         </Modal>
       )}
 
@@ -616,8 +1988,32 @@ function AdminView({
   summary,
   teamMembers,
   teamAccessError,
-  matrixAgencySettings,
   recentPayments,
+  managedPayments,
+  managedPaymentCount,
+  paymentPageOffset,
+  paymentPagePending,
+  paymentPageError,
+  onPaymentPageChange,
+  onEditPayment,
+  paymentFilters,
+  onPaymentFilterChange,
+  onDuplicatePayment,
+  duplicatePendingId,
+  onCopyPublicLink,
+  onViewPayment,
+  onExportPayments,
+  onExportSummary,
+  exportPending,
+  exportError,
+  agencyStatusFilter,
+  onAgencyStatusFilterChange,
+  logoUrls,
+  logoError,
+  onSaveBrandLogo,
+  onInviteMember,
+  onEditTeamMember,
+  teamActionError,
 }: {
   agencies: Agency[];
   allAgencies: Agency[];
@@ -629,20 +2025,80 @@ function AdminView({
   summary: MatrixSummary;
   teamMembers: MatrixTeamMember[];
   teamAccessError: string | null;
-  matrixAgencySettings: MatrixAgencySetting[];
   recentPayments: Payment[];
+  managedPayments: Payment[];
+  managedPaymentCount: number;
+  paymentPageOffset: number;
+  paymentPagePending: boolean;
+  paymentPageError: string;
+  onPaymentPageChange: (offset: number) => void;
+  onEditPayment: (payment: Payment) => void;
+  paymentFilters: PaymentLinkFilters;
+  onPaymentFilterChange: (
+    key: "status" | "currency" | "market",
+    value: string,
+  ) => void;
+  onDuplicatePayment: (payment: Payment) => void;
+  duplicatePendingId: string;
+  onCopyPublicLink: (payment: Payment) => void;
+  onViewPayment: (payment: Payment) => void;
+  onExportPayments: () => void;
+  onExportSummary: () => void;
+  exportPending: boolean;
+  exportError: string;
+  agencyStatusFilter: "all" | "active" | "inactive";
+  onAgencyStatusFilterChange: (value: "all" | "active" | "inactive") => void;
+  logoUrls: Record<string, string>;
+  logoError: string;
+  onSaveBrandLogo: (key: string, value: string) => boolean;
+  onInviteMember: () => void;
+  onEditTeamMember: (member: MatrixTeamMember) => void;
+  teamActionError: string;
 }) {
   if (section === "Equipo") {
     return (
       <MatrixTeamView
         members={teamMembers}
         loadError={teamAccessError}
+        onInvite={onInviteMember}
+        onEditMember={onEditTeamMember}
+        actionError={teamActionError}
       />
     );
   }
 
   if (section === "Configuración") {
-    return <MatrixSettingsView agencies={matrixAgencySettings} />;
+    return (
+      <MatrixSettingsView
+        agencies={allAgencies}
+        logoUrls={logoUrls}
+        logoError={logoError}
+        onSaveBrandLogo={onSaveBrandLogo}
+      />
+    );
+  }
+
+  if (section === "Cobros") {
+    return (
+      <PaymentLinksAdminView
+        payments={managedPayments}
+        count={managedPaymentCount}
+        offset={paymentPageOffset}
+        pending={paymentPagePending}
+        error={paymentPageError}
+        onPageChange={onPaymentPageChange}
+        onEditPayment={onEditPayment}
+        filters={paymentFilters}
+        onFilterChange={onPaymentFilterChange}
+        onDuplicate={onDuplicatePayment}
+        duplicatePendingId={duplicatePendingId}
+        onCopyPublicLink={onCopyPublicLink}
+        onView={onViewPayment}
+        onExport={onExportPayments}
+        exportPending={exportPending}
+        exportError={exportError}
+      />
+    );
   }
 
   if (section === "Agencias") {
@@ -654,6 +2110,9 @@ function AdminView({
         query={query}
         setQuery={setQuery}
         onCreate={onCreate}
+        statusFilter={agencyStatusFilter}
+        onStatusFilterChange={onAgencyStatusFilterChange}
+        logoUrls={logoUrls}
       />
     );
   }
@@ -661,7 +2120,8 @@ function AdminView({
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Hola, {administratorName.split(/\s+/)[0]} <span className="heading-wave">✳</span></h1><p>Actividad real consultada desde Supabase y limitada por tus permisos.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Hola, {administratorName.split(/\s+/)[0]}</h1><p>Actividad real consultada desde Supabase y limitada por tus permisos.</p></div>
+        <button className="button-secondary" type="button" onClick={onExportSummary}><Icon name="download" size={15} />Exportar resumen CSV</button>
       </div>
       <div className="stats-grid stats-four">
         <StatCard label="Agencias" value={String(summary.agencyCount)} note="Registros visibles por RLS" icon="building" />
@@ -714,6 +2174,150 @@ function AdminView({
   );
 }
 
+function PaymentLinksAdminView({
+  payments,
+  count,
+  offset,
+  pending,
+  error,
+  onPageChange,
+  onEditPayment,
+  filters,
+  onFilterChange,
+  onDuplicate,
+  duplicatePendingId,
+  onCopyPublicLink,
+  onView,
+  onExport,
+  exportPending,
+  exportError,
+}: {
+  payments: Payment[];
+  count: number;
+  offset: number;
+  pending: boolean;
+  error: string;
+  onPageChange: (offset: number) => void;
+  onEditPayment: (payment: Payment) => void;
+  filters: PaymentLinkFilters;
+  onFilterChange: (
+    key: "status" | "currency" | "market",
+    value: string,
+  ) => void;
+  onDuplicate: (payment: Payment) => void;
+  duplicatePendingId: string;
+  onCopyPublicLink: (payment: Payment) => void;
+  onView: (payment: Payment) => void;
+  onExport: () => void;
+  exportPending: boolean;
+  exportError: string;
+}) {
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Enlaces de pago</h1><p>Edita los métodos disponibles para cada reserva.</p></div>
+        <button className="button-secondary" type="button" onClick={onExport} disabled={exportPending}>
+          <Icon name="download" size={15} />{exportPending ? "Preparando CSV..." : "Exportar cobros CSV"}
+        </button>
+      </div>
+      <section className="panel agency-panel">
+        <div className="panel-header">
+          <div><h2>Reservas <span className="count-pill">{count}</span></h2><p>Los campos vacíos utilizan los valores por defecto del servidor.</p></div>
+          <div className="filter-controls" aria-label="Filtros de cobros">
+            <label>Estado
+              <select value={filters.status ?? "all"} onChange={(event) => onFilterChange("status", event.target.value)}>
+                <option value="all">Todos</option>
+                <option value="pending">Pendiente</option>
+                <option value="draft">Borrador</option>
+                <option value="paid">Pagado</option>
+                <option value="expired">Vencido</option>
+                <option value="cancelled">Cancelado</option>
+                <option value="refunded">Reembolsado</option>
+              </select>
+            </label>
+            <label>Moneda
+              <select value={filters.currency ?? "all"} onChange={(event) => onFilterChange("currency", event.target.value)}>
+                <option value="all">Todas</option>
+                <option value="USD">USD</option>
+                <option value="DOP">DOP</option>
+                <option value="EUR">EUR</option>
+              </select>
+            </label>
+            <label>Mercado
+              <select value={filters.market ?? "all"} onChange={(event) => onFilterChange("market", event.target.value)}>
+                <option value="all">Todos</option>
+                <option value="colombia">Colombia</option>
+                <option value="usa">EE. UU.</option>
+                <option value="europa">Europa</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div className="agency-table-wrap">
+          <table className="agency-table payment-admin-table">
+            <thead><tr><th>RESERVA</th><th>CLIENTE</th><th>MERCADO</th><th>MÉTODOS PERSONALIZADOS</th><th>ESTADO</th><th>ACCIONES</th></tr></thead>
+            <tbody>
+              {payments.map((payment) => {
+                const configuredMethods = [
+                  payment.wetravelLink && "WeTravel",
+                  payment.binancePayLink && "Binance Pay",
+                  payment.handyPayLink && "HandyPay",
+                  payment.pagaditoLink && "Pagadito",
+                ].filter(Boolean);
+                return (
+                  <tr key={payment.id}>
+                    <td><strong>{payment.reservation}</strong><small className="admin-reservation-id">{payment.id}</small></td>
+                    <td>{payment.tourist}</td>
+                    <td>{payment.market ?? "usa"}</td>
+                    <td>{configuredMethods.length ? configuredMethods.join(", ") : "Usa valores por defecto"}</td>
+                    <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
+                    <td>
+                      <div className="quick-actions">
+                        <button className="button-secondary" type="button" onClick={() => onCopyPublicLink(payment)} aria-label={`Copiar enlace público ${payment.reservation}`} title="Copiar enlace público"><Icon name="copy" size={14} /></button>
+                        <button className="button-secondary" type="button" onClick={() => onDuplicate(payment)} disabled={duplicatePendingId === payment.id} aria-label={`Duplicar ${payment.reservation}`} title="Duplicar">{duplicatePendingId === payment.id ? "…" : <Icon name="plus" size={14} />}</button>
+                        <button className="button-secondary" type="button" onClick={() => onView(payment)} aria-label={`Ver detalle ${payment.reservation}`} title="Ver detalle"><Icon name="receipt" size={14} /></button>
+                        <button className="button-secondary edit-payment-links-button" type="button" onClick={() => onEditPayment(payment)}>Editar</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!payments.length && <tr><td className="empty-table" colSpan={6}>No hay enlaces visibles en esta cuenta.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {error && <p className="data-load-error" role="alert">{error}</p>}
+        {exportError && <p className="data-load-error" role="alert">{exportError}</p>}
+        <div className="table-footer payment-admin-pagination">
+          <span>
+            {count
+              ? `Mostrando ${offset + 1}–${Math.min(offset + payments.length, count)} de ${count}`
+              : "No hay enlaces de pago"}
+          </span>
+          <div>
+            <button
+              className="button-secondary"
+              type="button"
+              onClick={() => onPageChange(Math.max(0, offset - paymentManagementPageSize))}
+              disabled={pending || offset === 0}
+            >
+              Anteriores
+            </button>
+            <button
+              className="button-secondary"
+              type="button"
+              onClick={() => onPageChange(offset + paymentManagementPageSize)}
+              disabled={pending || offset + payments.length >= count}
+            >
+              {pending ? "Cargando..." : "Siguientes"}
+            </button>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function AgencyManagementView({
   agencies,
   allAgencies,
@@ -721,6 +2325,9 @@ function AgencyManagementView({
   query,
   setQuery,
   onCreate,
+  statusFilter,
+  onStatusFilterChange,
+  logoUrls,
 }: {
   agencies: Agency[];
   allAgencies: Agency[];
@@ -728,18 +2335,26 @@ function AgencyManagementView({
   query: string;
   setQuery: (value: string) => void;
   onCreate: () => void;
+  statusFilter: "all" | "active" | "inactive";
+  onStatusFilterChange: (value: "all" | "active" | "inactive") => void;
+  logoUrls: Record<string, string>;
 }) {
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Agencias registradas</h1><p>Agencias activas visibles bajo la sesión actual.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Agencias registradas</h1><p>Agencias visibles bajo la sesión actual y las políticas RLS.</p></div>
         <button className="button-primary" type="button" onClick={onCreate}><Icon name="plus" size={17} />Crear agencia</button>
       </div>
       <section className="panel agency-panel">
         <div className="panel-header">
-          <div><h2>Agencias activas <span className="count-pill">{allAgencies.length}</span></h2><p>Comisiones y volúmenes separados por moneda.</p></div>
+          <div><h2>Agencias <span className="count-pill">{allAgencies.length}</span></h2><p>Comisiones y volúmenes separados por moneda.</p></div>
           <div className="panel-tools">
             <label className="search-box"><Icon name="search" size={16} /><input aria-label="Buscar agencia" placeholder="Buscar agencia..." value={query} onChange={(event) => setQuery(event.target.value)} />{query && <button type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery("")}><Icon name="close" size={14} /></button>}</label>
+            <label className="compact-filter">Estado
+              <select aria-label="Filtrar agencias por estado" value={statusFilter} onChange={(event) => onStatusFilterChange(event.target.value as "all" | "active" | "inactive")}>
+                <option value="all">Todos</option><option value="active">Activas</option><option value="inactive">Suspendidas</option>
+              </select>
+            </label>
           </div>
         </div>
         <div className="agency-table-wrap">
@@ -756,18 +2371,18 @@ function AgencyManagementView({
                   .map((currency) => formatPaymentCurrency(paidByCurrency[currency]?.commission ?? 0, currency));
                 return (
                   <tr key={agency.id}>
-                    <td><div className="agency-cell"><Avatar initials={agency.initials} color={agency.color} /><span><strong>{agency.name}</strong><small>{agency.commission}% de comisión</small></span></div></td>
+                    <td><div className="agency-cell"><AgencyLogo logoUrl={logoUrls[agency.id] ?? null} alt={`Logo de ${agency.name}`} /><span><strong>{agency.name}</strong><small>{agency.commission}% de comisión</small></span></div></td>
                     <td className="money-cell">{paidAmounts.length ? paidAmounts.join(" · ") : "—"}</td>
                     <td className="commission-cell">{commissions.length ? commissions.join(" · ") : "—"}</td>
-                    <td><span className="active-text">Activa</span></td>
+                    <td><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></td>
                   </tr>
                 );
               })}
-              {agencies.length === 0 && <tr><td className="empty-table" colSpan={4}>No hay agencias activas visibles en esta sesión.</td></tr>}
+              {agencies.length === 0 && <tr><td className="empty-table" colSpan={4}>No hay agencias que coincidan con estos filtros.</td></tr>}
             </tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Mostrando <strong>{agencies.length}</strong> de <strong>{allAgencies.length}</strong> agencias activas</span></div>
+        <div className="table-footer"><span>Mostrando <strong>{agencies.length}</strong> de <strong>{allAgencies.length}</strong> agencias visibles</span></div>
       </section>
       <p className="matrix-readonly-note">Los estados y métodos de pago no se pueden editar desde esta vista: no se confirmó un permiso de escritura seguro para esos campos.</p>
     </>
@@ -777,22 +2392,29 @@ function AgencyManagementView({
 function MatrixTeamView({
   members,
   loadError,
+  onInvite,
+  onEditMember,
+  actionError,
 }: {
   members: MatrixTeamMember[];
   loadError: string | null;
+  onInvite: () => void;
+  onEditMember: (member: MatrixTeamMember) => void;
+  actionError: string;
 }) {
   return (
     <>
       <div className="page-heading">
         <div><div className="eyebrow"><span className="eyebrow-dot" />PANEL MATRIZ</div><h1>Equipo matriz</h1><p>Perfiles visibles con la sesión actual y sujetos a RLS.</p></div>
-        <button className="button-secondary" type="button" disabled>Invitar miembro (próximamente)</button>
+        <button className="button-primary" type="button" onClick={onInvite}><Icon name="plus" size={15} />Invitar miembro</button>
       </div>
       {loadError && <p className="data-load-error" role="alert">No se pudo consultar el equipo: {loadError}</p>}
+      {actionError && !loadError && <p className="data-load-error" role="alert">{actionError}</p>}
       <section className="panel agency-panel">
         <div className="panel-header"><div><h2>Perfiles visibles <span className="count-pill">{members.length}</span></h2><p>No se omiten ni se simulan perfiles si RLS no permite leerlos.</p></div></div>
         <div className="agency-table-wrap">
           <table className="agency-table matrix-team-table">
-            <thead><tr><th>MIEMBRO</th><th>CORREO</th><th>ROL</th><th>AGENCIA</th><th>ESTADO</th></tr></thead>
+            <thead><tr><th>MIEMBRO</th><th>CORREO</th><th>ROL</th><th>AGENCIA</th><th>ESTADO</th><th>GESTIÓN</th></tr></thead>
             <tbody>
               {members.map((member) => (
                 <tr key={member.id}>
@@ -801,14 +2423,15 @@ function MatrixTeamView({
                   <td>{matrixRoleLabel(member.role)}</td>
                   <td>{member.agencyName || "Agencia no disponible por RLS"}</td>
                   <td><span className={member.active ? "active-text" : "inactive-text"}>{member.active ? "Activo" : "Inactivo"}</span></td>
+                  <td><button className="button-secondary" type="button" onClick={() => onEditMember(member)}>Gestionar</button></td>
                 </tr>
               ))}
-              {!members.length && !loadError && <tr><td className="empty-table" colSpan={5}>No hay perfiles adicionales visibles mediante las políticas actuales.</td></tr>}
+              {!members.length && !loadError && <tr><td className="empty-table" colSpan={6}>No hay perfiles visibles mediante las políticas actuales.</td></tr>}
             </tbody>
           </table>
         </div>
       </section>
-      <p className="matrix-readonly-note">Perfiles y agencias se consultan con la sesión SSR y RLS. Si la agencia asignada no es visible, no se revela su identificador. Las invitaciones requieren un endpoint seguro y no se simulan.</p>
+      <p className="matrix-readonly-note">Perfiles y agencias se consultan con la sesión SSR y RLS. La gestión de roles intenta actualizar con la sesión actual; si RLS lo impide, se informa sin omitir políticas. Las invitaciones requieren una Edge Function o RPC segura.</p>
     </>
   );
 }
@@ -820,7 +2443,17 @@ function matrixRoleLabel(role: string) {
   return role;
 }
 
-function MatrixSettingsView({ agencies }: { agencies: MatrixAgencySetting[] }) {
+function MatrixSettingsView({
+  agencies,
+  logoUrls,
+  logoError,
+  onSaveBrandLogo,
+}: {
+  agencies: Agency[];
+  logoUrls: Record<string, string>;
+  logoError: string;
+  onSaveBrandLogo: (key: string, value: string) => boolean;
+}) {
   return (
     <>
       <div className="page-heading">
@@ -851,7 +2484,85 @@ function MatrixSettingsView({ agencies }: { agencies: MatrixAgencySetting[] }) {
         </div>
       </section>
       <p className="matrix-readonly-note">Los campos se consultan desde Supabase. No se ofrece edición porque no hay un permiso UPDATE confirmado por el RLS disponible en el proyecto.</p>
+      <section className="panel branding-settings-panel">
+        <div className="panel-header"><div><h2>Marca y logotipos</h2><p>URLs HTTPS guardadas solo en este navegador; no se modifica el esquema ni Storage.</p></div></div>
+        <div className="branding-editors">
+          <BrandLogoEditor
+            title="Espacio IntegratCore"
+            description="Se usa el isotipo actual cuando no hay logo válido."
+            value={logoUrls.workspace ?? ""}
+            onSave={(value) => onSaveBrandLogo("workspace", value)}
+          />
+          {agencies.map((agency) => (
+            <BrandLogoEditor
+              key={agency.id}
+              title={agency.name}
+              description="Fallback automático a sus iniciales."
+              value={logoUrls[agency.id] ?? ""}
+              onSave={(value) => onSaveBrandLogo(agency.id, value)}
+            />
+          ))}
+          {!agencies.length && <p className="matrix-readonly-note">No hay agencias visibles para configurar un logotipo.</p>}
+          {logoError && <p className="data-load-error" role="alert">{logoError}</p>}
+        </div>
+      </section>
     </>
+  );
+}
+
+function BrandLogoEditor({
+  title,
+  description,
+  value,
+  previewName,
+  onSave,
+}: {
+  title: string;
+  description: string;
+  value: string;
+  previewName?: string;
+  onSave: (value: string) => boolean;
+}) {
+  const [draftState, setDraftState] = useState({ source: value, value });
+  const [message, setMessage] = useState("");
+  const draft = draftState.source === value ? draftState.value : value;
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (onSave(draft)) {
+      setMessage(draft.trim() ? "Guardado en este navegador." : "Logotipo eliminado.");
+    } else {
+      setMessage("");
+    }
+  }
+
+  return (
+    <form className="branding-editor" onSubmit={submit}>
+      <div><strong>{title}</strong><small>{description}</small></div>
+      {previewName && (
+        <div className="branding-logo-preview">
+          <AgencyLogo
+            logoUrl={draft.trim() || null}
+            alt={`Vista previa del logo de ${previewName}`}
+          />
+          <span><strong>Vista previa</strong><small>Si no hay un logo HTTPS válido, se muestra el isotipo de IntegratPay.</small></span>
+        </div>
+      )}
+      <label>
+        <span className="sr-only">URL HTTPS del logotipo para {title}</span>
+        <input
+          type="url"
+          value={draft}
+          onChange={(event) => { setDraftState({ source: value, value: event.target.value }); setMessage(""); }}
+          placeholder="https://ejemplo.com/logo.png"
+        />
+      </label>
+      <div className="branding-editor-actions">
+        <button className="button-secondary" type="submit">Guardar URL</button>
+        <button className="text-link" type="button" onClick={() => { setDraftState({ source: value, value: "" }); if (onSave("")) setMessage("Logotipo eliminado."); }}>Quitar</button>
+      </div>
+      {message && <small role="status">{message}</small>}
+    </form>
   );
 }
 
@@ -892,20 +2603,20 @@ function OwnerAgencySettingsView({
 function OwnerView({
   agencyName,
   agencyColor,
+  agencyLogoUrl,
   payments,
   paidVolume,
   pendingVolume,
-  commission,
   profileAgencySetting,
   profileAgencyConfigError,
   section,
 }: {
   agencyName: string;
   agencyColor: string;
+  agencyLogoUrl: string | null;
   payments: Payment[];
   paidVolume: string;
   pendingVolume: string;
-  commission: string;
   profileAgencySetting: MatrixAgencySetting | null;
   profileAgencyConfigError: string | null;
   section: string;
@@ -922,7 +2633,7 @@ function OwnerView({
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />ESPACIO DE AGENCIA</div><h1>Hola, Andrés <span className="heading-wave">✳</span></h1><p>Así va el movimiento de tu agencia este mes.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />ESPACIO DE AGENCIA</div><h1>Hola, Andrés</h1><p>Así va el movimiento de tu agencia este mes.</p></div>
         <button className="button-secondary" type="button" onClick={() => window.print()}><Icon name="arrow" size={15} />Descargar resumen</button>
       </div>
       <div className="stats-grid stats-three owner-stats">
@@ -934,7 +2645,7 @@ function OwnerView({
         <section className="panel brand-panel">
           <div className="panel-header"><div><h2>Identidad de tu agencia</h2><p>Personaliza cómo te ven tus clientes.</p></div><span className="settings-badge"><Icon name="settings" size={16} /></span></div>
           <div className="profile-form">
-            <label className="logo-upload">Logo de agencia<span className="logo-dropzone"><Avatar initials={agencyName.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()} color={agencyColor} /><span><strong>Logo no configurado</strong><small>No hay una columna de logo confirmada en el esquema.</small></span></span></label>
+            <label className="logo-upload">Logo de agencia<span className="logo-dropzone"><AgencyLogo logoUrl={agencyLogoUrl} alt={`Logo de ${agencyName}`} /><span><strong>{agencyLogoUrl ? "Logo de la agencia" : "Identidad IntegratPay"}</strong><small>{agencyLogoUrl ? "Imagen cargada desde su URL HTTPS." : "Se muestra el isotipo seguro de IntegratPay."}</small></span></span></label>
             <label>Nombre comercial<input value={agencyName} readOnly /></label>
             <label>Color principal<span className="brand-color-field"><input type="color" value={agencyColor} disabled /><span className="color-hex">{agencyColor.toUpperCase()}</span><span className="color-preview" style={{ backgroundColor: agencyColor }} /></span></label>
             <div className="profile-form-footer"><span>Solo lectura: no hay permiso UPDATE confirmado.</span><button className="button-secondary" type="button" disabled>Edición no habilitada</button></div>
@@ -950,7 +2661,6 @@ function OwnerView({
         <div className="panel-header"><div><h2>{section === "Cobros" ? "Todos los cobros" : "Cobros recientes"}</h2><p>Consulta el estado de tus links de pago y reservas.</p></div><button className="text-link" type="button">Ver todos <Icon name="arrow" size={14} /></button></div>
         <PaymentTable payments={payments.slice(0, 4)} showDate />
       </section>
-      <div className="owner-commission"><span className="commission-icon"><Icon name="receipt" size={18} /></span><span><strong>Comisión de plataforma</strong><small>Comisiones registradas en los cobros pagados, por moneda.</small></span><strong>{commission} <small>este mes</small></strong></div>
     </>
   );
 }
@@ -977,6 +2687,10 @@ function EmployeeView({
   agencies,
   payments,
   selectedAgencyId,
+  selectedAgencyName,
+  agencyLogoUrl,
+  agencyLogoError,
+  onSaveAgencyLogo,
   setSelectedAgencyId,
   customerName,
   setCustomerName,
@@ -986,29 +2700,54 @@ function EmployeeView({
   setCustomerEmail,
   description,
   setDescription,
+  reservationNote,
+  setReservationNote,
+  messageLanguage,
+  setMessageLanguage,
   currency,
   setCurrency,
+  market,
+  setMarket,
+  weTravelLink,
+  setWeTravelLink,
+  handyPayLink,
+  setHandyPayLink,
+  pagaditoLink,
+  setPagaditoLink,
+  binancePayLink,
+  setBinancePayLink,
   amount,
   setAmount,
   expiresAt,
   setExpiresAt,
   initialStatus,
   setInitialStatus,
-  selectedAgency,
-  previewAmountCents,
-  previewCommissionCents,
-  previewNetCents,
-  previewValid,
   paymentPending,
   paymentError,
+  createdPayment,
+  createdPaymentContact,
+  whatsAppMessageDraft,
+  setWhatsAppMessageDraft,
+  whatsAppFeedback,
+  lastPaymentChannels,
+  onRecordPaymentChannel,
+  cancelPaymentPendingId,
+  cancelPaymentError,
+  onCancelPayment,
   appBaseUrl,
   onCreate,
   onCopy,
+  onCopyLink,
+  onResendWhatsApp,
   section,
 }: {
   agencies: Agency[];
   payments: Payment[];
   selectedAgencyId: string;
+  selectedAgencyName: string;
+  agencyLogoUrl: string | null;
+  agencyLogoError: string;
+  onSaveAgencyLogo: (value: string) => boolean;
   setSelectedAgencyId: (value: string) => void;
   customerName: string;
   setCustomerName: (value: string) => void;
@@ -1018,36 +2757,284 @@ function EmployeeView({
   setCustomerEmail: (value: string) => void;
   description: string;
   setDescription: (value: string) => void;
+  reservationNote: string;
+  setReservationNote: (value: string) => void;
+  messageLanguage: PaymentMessageLanguage;
+  setMessageLanguage: (value: PaymentMessageLanguage) => void;
   currency: PaymentCurrency;
   setCurrency: (value: PaymentCurrency) => void;
+  market: PaymentMarket;
+  setMarket: (value: PaymentMarket) => void;
+  weTravelLink: string;
+  setWeTravelLink: (value: string) => void;
+  handyPayLink: string;
+  setHandyPayLink: (value: string) => void;
+  pagaditoLink: string;
+  setPagaditoLink: (value: string) => void;
+  binancePayLink: string;
+  setBinancePayLink: (value: string) => void;
   amount: string;
   setAmount: (value: string) => void;
   expiresAt: string;
   setExpiresAt: (value: string) => void;
   initialStatus: NewPaymentStatus;
   setInitialStatus: (value: NewPaymentStatus) => void;
-  selectedAgency: Agency | undefined;
-  previewAmountCents: number;
-  previewCommissionCents: number;
-  previewNetCents: number;
-  previewValid: boolean;
   paymentPending: boolean;
   paymentError: string;
+  createdPayment: Payment | null;
+  createdPaymentContact: CreatedPaymentContact | null;
+  whatsAppMessageDraft: string;
+  setWhatsAppMessageDraft: (value: string) => void;
+  whatsAppFeedback: string;
+  lastPaymentChannels: Record<string, LastPaymentChannel>;
+  onRecordPaymentChannel: (
+    paymentId: string,
+    channel: PaymentChannel,
+    action: PaymentChannelAction,
+  ) => void;
+  cancelPaymentPendingId: string;
+  cancelPaymentError: string;
+  onCancelPayment: (paymentId: string) => void | Promise<void>;
   appBaseUrl: string;
   onCreate: (event: FormEvent<HTMLFormElement>) => void | Promise<void>;
-  onCopy: (payment: Payment) => void;
+  onCopy: (payment: Payment, messageOverride?: string) => void;
+  onCopyLink: (payment: Payment) => void;
+  onResendWhatsApp: (payment: Payment, messageOverride?: string) => void;
   section: string;
 }) {
+  const normalizedCustomerPhone = normalizeWhatsAppPhone(customerPhone);
+  const [expiryControlsVisible, setExpiryControlsVisible] = useState(false);
+  const [agencyLogoSettingsOpen, setAgencyLogoSettingsOpen] = useState(false);
+  const [channelFeedback, setChannelFeedback] = useState<{
+    paymentId: string;
+    message: string;
+  } | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState("");
+  const recentPayments = payments.filter((payment) => payment.status !== "Cancelado");
+  const createdPhoneIsValid = createdPayment
+    ? normalizeWhatsAppPhone(createdPayment.customerPhone) !== null
+    : false;
+  const createdWhatsAppHref = createdPayment
+    ? getWhatsAppHref(
+        createdPayment,
+        appBaseUrl,
+        whatsAppMessageDraft,
+      )
+    : null;
+  const emailPreview =
+      createdPayment && createdPaymentContact
+        ? buildPaymentEmail(createdPayment, createdPaymentContact, appBaseUrl)
+        : null;
+  const smsPreview =
+      createdPayment && createdPaymentContact
+        ? buildPaymentSms(createdPayment, createdPaymentContact, appBaseUrl)
+        : null;
+  const smsHref = createdPayment
+      ? buildSmsHref(
+          normalizeWhatsAppPhone(createdPayment.customerPhone),
+          smsPreview ?? "",
+        )
+      : null;
+  const lastChannel = createdPayment
+      ? lastPaymentChannels[createdPayment.id]
+      : null;
+
+  async function copyAlternateChannel(
+      channel: "email" | "sms",
+      message: string,
+  ) {
+      if (!createdPayment || !message.trim()) return;
+      try {
+        await navigator.clipboard.writeText(message);
+        onRecordPaymentChannel(createdPayment.id, channel, "copied");
+        setChannelFeedback(
+          {
+            paymentId: createdPayment.id,
+            message: `${paymentChannelNames[channel]} copiado al portapapeles.`,
+          },
+        );
+      } catch {
+        setChannelFeedback(
+          {
+            paymentId: createdPayment.id,
+            message: `No se pudo copiar ${paymentChannelNames[channel]}. Revisa los permisos del navegador.`,
+          },
+        );
+      }
+  }
+
   return (
     <>
       <div className="page-heading employee-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />BAHÍA TRAVEL</div><h1>Hola, Lucía <span className="heading-wave">✳</span></h1><p>Genera un link de cobro para tu próxima reserva.</p></div>
-        <div className="secure-label"><span className="secure-dot" />Espacio seguro</div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />BAHÍA TRAVEL</div><h1>Hola, Lucía</h1><p>Genera un link de cobro para tu próxima reserva.</p></div>
+        <div className="employee-heading-actions">
+          <div className="secure-label"><span className="secure-dot" />Espacio seguro</div>
+          <button
+            className="agency-config-button"
+            type="button"
+            aria-label="Configuración de agencia"
+            title="Configuración de agencia"
+            onClick={() => setAgencyLogoSettingsOpen(true)}
+            disabled={!selectedAgencyId || !selectedAgencyName}
+          >
+            <Icon name="settings" size={15} />
+          </button>
+        </div>
       </div>
+      {createdPayment && (
+        <section className="panel saved-payment-preview" aria-label="Canales para compartir el enlace de pago">
+          <div className="saved-payment-preview-main">
+            <div className="saved-payment-preview-copy">
+              <div className="eyebrow"><span className="eyebrow-dot" />ENLACE GUARDADO</div>
+              <strong>{createdPayment.reservation} · {formatPaymentCurrency(createdPayment.amount, createdPayment.currency)}</strong>
+              <label className="saved-whatsapp-message">
+                <span>Mensaje de WhatsApp (editable)</span>
+                <textarea
+                  aria-label="Vista previa editable del mensaje de WhatsApp"
+                  rows={6}
+                  value={whatsAppMessageDraft}
+                  onChange={(event) =>
+                    setWhatsAppMessageDraft(event.target.value)
+                  }
+                />
+              </label>
+              <small
+                className={`saved-whatsapp-phone-status${createdPhoneIsValid ? " saved-whatsapp-phone-valid" : " saved-whatsapp-phone-invalid"}`}
+                role="status"
+              >
+                {createdPhoneIsValid
+                  ? "Teléfono válido. Revisa el mensaje y envíalo cuando esté listo."
+                  : "No hay un teléfono válido. El envío directo está deshabilitado; usa Copiar mensaje o Copiar enlace."}
+              </small>
+              {whatsAppFeedback && (
+                <small className="saved-whatsapp-feedback" role="status">
+                  {whatsAppFeedback}
+                </small>
+              )}
+              {lastChannel && (
+                <small className="last-payment-channel">
+                  Último canal: {paymentChannelNames[lastChannel.channel]} ·{" "}
+                  {lastChannel.action === "copied" ? "copiado" : "abierto"}
+                </small>
+              )}
+            </div>
+            <div className="saved-payment-preview-actions">
+              <button className="button-secondary" type="button" onClick={() => onCopy(createdPayment, whatsAppMessageDraft)}><Icon name="copy" size={14} />Copiar mensaje</button>
+              <button className="button-secondary" type="button" onClick={() => onCopyLink(createdPayment)}><Icon name="link" size={14} />Copiar link</button>
+              <button className="button-secondary direct-whatsapp-button" type="button" onClick={() => onResendWhatsApp(createdPayment, whatsAppMessageDraft)} disabled={!createdWhatsAppHref}><Icon name="arrow" size={14} />Enviar por WhatsApp</button>
+            </div>
+          </div>
+          {emailPreview && smsPreview && (
+            <div className="alternate-payment-channels">
+              <section className="alternate-channel-card" aria-labelledby="payment-email-title">
+                <h3 id="payment-email-title">Correo electrónico</h3>
+                <p className="alternate-channel-recipient">
+                  <strong>Para:</strong>{" "}
+                  {createdPaymentContact?.email || "Sin correo configurado"}
+                </p>
+                <p className="alternate-channel-subject">
+                  <strong>Asunto:</strong> {emailPreview.subject}
+                </p>
+                <pre>{emailPreview.body}</pre>
+                <small
+                  className={`alternate-channel-status${emailPreview.emailHref ? " alternate-channel-valid" : " alternate-channel-invalid"}`}
+                  role="status"
+                >
+                  {emailPreview.emailHref
+                    ? "Correo válido; puedes abrirlo o copiar el texto."
+                    : "No hay correo válido. El envío directo está deshabilitado; usa Copiar correo."}
+                </small>
+                <div className="alternate-channel-actions">
+                  <button
+                    className="button-secondary"
+                    type="button"
+                    onClick={() =>
+                      void copyAlternateChannel("email", emailPreview.formatted)
+                    }
+                  >
+                    Copiar correo
+                  </button>
+                  {emailPreview.emailHref ? (
+                    <a
+                      className="button-secondary alternate-channel-send"
+                      href={emailPreview.emailHref}
+                      onClick={() => {
+                        onRecordPaymentChannel(createdPayment.id, "email", "opened");
+                        setChannelFeedback({
+                          paymentId: createdPayment.id,
+                          message: "Se solicitó abrir el correo con el asunto y cuerpo preparados.",
+                        });
+                      }}
+                    >
+                      Abrir correo
+                    </a>
+                  ) : (
+                    <button className="button-secondary" type="button" disabled>
+                      Abrir correo
+                    </button>
+                  )}
+                </div>
+              </section>
+              <section className="alternate-channel-card" aria-labelledby="payment-sms-title">
+                <h3 id="payment-sms-title">Mensaje de texto (SMS)</h3>
+                <pre>{smsPreview}</pre>
+                <small
+                  className={`alternate-channel-status${createdPhoneIsValid ? " alternate-channel-valid" : " alternate-channel-invalid"}`}
+                  role="status"
+                >
+                  {createdPhoneIsValid
+                    ? "Usa el mismo teléfono validado para WhatsApp."
+                    : "No hay teléfono válido. El envío directo está deshabilitado; usa Copiar SMS."}
+                </small>
+                <div className="alternate-channel-actions">
+                  <button
+                    className="button-secondary"
+                    type="button"
+                    onClick={() =>
+                      void copyAlternateChannel("sms", smsPreview)
+                    }
+                  >
+                    Copiar SMS
+                  </button>
+                  {smsHref ? (
+                    <a
+                      className="button-secondary alternate-channel-send"
+                      href={smsHref}
+                      onClick={() => {
+                        onRecordPaymentChannel(createdPayment.id, "sms", "opened");
+                        setChannelFeedback({
+                          paymentId: createdPayment.id,
+                          message: "Se solicitó abrir Mensajes con el texto preparado.",
+                        });
+                      }}
+                    >
+                      Enviar SMS
+                    </a>
+                  ) : (
+                    <button className="button-secondary" type="button" disabled>
+                      Enviar SMS
+                    </button>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+          {channelFeedback?.paymentId === createdPayment.id && (
+            <small className="alternate-channel-feedback" role="status">
+              {channelFeedback.message}
+            </small>
+          )}
+        </section>
+      )}
       <div className="employee-layout">
         <section className="panel create-payment-panel">
-          <div className="form-title-icon"><Icon name="link" size={19} /></div>
-          <h2>Nuevo link de cobro</h2>
+          <div className="create-payment-heading">
+            <div className="form-title-icon"><Icon name="link" size={19} /></div>
+            <div className="create-payment-heading-copy">
+              <span className="create-payment-badge">LINK DE COBRO</span>
+              <h2>Nuevo link de cobro</h2>
+            </div>
+          </div>
           <p className="form-intro">Completa los datos de la reserva para generar un link de pago.</p>
           <form className="payment-form" onSubmit={onCreate}>
             {agencies.length === 0 && (
@@ -1101,6 +3088,16 @@ function EmployeeView({
                 />
               </label>
             </div>
+            <p
+              className={`payment-phone-status${normalizedCustomerPhone ? " payment-phone-valid" : " payment-phone-invalid"}`}
+              role="status"
+            >
+              {normalizedCustomerPhone
+                ? "Teléfono válido para WhatsApp."
+                : customerPhone.trim()
+                  ? "Teléfono no válido para WhatsApp. Podrás copiar el mensaje y el enlace, pero no enviarlo directamente."
+                  : "Sin teléfono: podrás copiar el mensaje y el enlace, pero no habrá envío directo por WhatsApp."}
+            </p>
             <label htmlFor="payment-description">Descripción del servicio <span>(opcional)</span>
               <textarea
                 id="payment-description"
@@ -1111,7 +3108,43 @@ function EmployeeView({
                 disabled={paymentPending}
               />
             </label>
+            <label htmlFor="payment-reservation-note">Nota de reserva <span>(opcional; máximo 120 caracteres)</span>
+              <input
+                id="payment-reservation-note"
+                value={reservationNote}
+                onChange={(event) => setReservationNote(event.target.value)}
+                placeholder="Ej. pickup, hotel o vuelo"
+                maxLength={120}
+                disabled={paymentPending}
+              />
+            </label>
             <div className="payment-fields-row">
+              <label htmlFor="payment-message-language">Idioma del mensaje
+                <select
+                  id="payment-message-language"
+                  value={messageLanguage}
+                  onChange={(event) => setMessageLanguage(event.target.value as PaymentMessageLanguage)}
+                  disabled={paymentPending}
+                >
+                  <option value="es">Español</option>
+                  <option value="en">English</option>
+                  <option value="it">Italiano</option>
+                </select>
+              </label>
+            </div>
+            <div className="payment-fields-row">
+              <label htmlFor="payment-market">Mercado
+                <select
+                  id="payment-market"
+                  value={market}
+                  onChange={(event) => setMarket(event.target.value as PaymentMarket)}
+                  disabled={paymentPending}
+                >
+                  <option value="colombia">Colombia</option>
+                  <option value="usa">Estados Unidos</option>
+                  <option value="europa">Europa</option>
+                </select>
+              </label>
               <label htmlFor="payment-currency">Moneda
                 <select
                   id="payment-currency"
@@ -1124,6 +3157,23 @@ function EmployeeView({
                   <option value="EUR">EUR · €</option>
                 </select>
               </label>
+            </div>
+            <details className="payment-provider-links">
+              <summary>Enlaces individuales por pasarela (opcional)</summary>
+              <label htmlFor="payment-wetravel-link">Enlace individual de WeTravel <span>(opcional; debe usar HTTPS)</span>
+                <input id="payment-wetravel-link" type="url" value={weTravelLink} onChange={(event) => setWeTravelLink(event.target.value)} placeholder="https://" disabled={paymentPending} />
+              </label>
+              <label htmlFor="payment-binance-link">Enlace individual de Binance Pay <span>(opcional; debe usar HTTPS)</span>
+                <input id="payment-binance-link" type="url" value={binancePayLink} onChange={(event) => setBinancePayLink(event.target.value)} placeholder="https://" disabled={paymentPending} />
+              </label>
+              <label htmlFor="payment-handypay-link">Enlace individual de HandyPay <span>(opcional; debe usar HTTPS)</span>
+                <input id="payment-handypay-link" type="url" value={handyPayLink} onChange={(event) => setHandyPayLink(event.target.value)} placeholder="https://" disabled={paymentPending} />
+              </label>
+              <label htmlFor="payment-pagadito-link">Enlace individual de Pagadito <span>(opcional; debe usar HTTPS)</span>
+                <input id="payment-pagadito-link" type="url" value={pagaditoLink} onChange={(event) => setPagaditoLink(event.target.value)} placeholder="https://" disabled={paymentPending} />
+              </label>
+            </details>
+            <div className="payment-fields-row">
               <label htmlFor="payment-amount">Importe
                 <input
                   id="payment-amount"
@@ -1144,15 +3194,43 @@ function EmployeeView({
                 la restricción CHECK de currency en Supabase.
               </p>
             )}
-            <label htmlFor="payment-expires">Vencimiento <span>(opcional)</span>
+            <div className="payment-expiry-field">
+              <label htmlFor="payment-expires">Vencimiento <span>(opcional)</span></label>
               <input
                 id="payment-expires"
                 type="datetime-local"
                 value={expiresAt}
-                onChange={(event) => setExpiresAt(event.target.value)}
+                onFocus={() => setExpiryControlsVisible(true)}
+                onChange={(event) => {
+                  setExpiresAt(event.target.value);
+                  setExpiryControlsVisible(true);
+                }}
                 disabled={paymentPending}
               />
-            </label>
+              {expiryControlsVisible && (
+                <span className="expiry-field-actions">
+                  <button
+                    className="expiry-clear-button"
+                    type="button"
+                    onClick={() => {
+                      setExpiresAt("");
+                      setExpiryControlsVisible(false);
+                    }}
+                    disabled={paymentPending}
+                  >
+                    Limpiar
+                  </button>
+                  <button
+                    className="expiry-accept-button"
+                    type="button"
+                    onClick={() => setExpiryControlsVisible(false)}
+                    disabled={paymentPending}
+                  >
+                    Aceptar
+                  </button>
+                </span>
+              )}
+            </div>
             <div className="payment-fields-row">
               <label htmlFor="payment-status">Estado inicial
                 <select
@@ -1165,52 +3243,91 @@ function EmployeeView({
                   <option value="draft">Borrador</option>
                 </select>
               </label>
-              <label htmlFor="payment-provider">Pasarela
-                <input id="payment-provider" value="Tilopay" readOnly />
+              <label htmlFor="payment-provider">Opciones de pago
+                <input id="payment-provider" value="Enlaces configurables" readOnly />
               </label>
             </div>
-            <div className="payment-preview" aria-live="polite">
-              <div><span>Desglose estimado</span><strong>{selectedAgency ? formatCommissionRate(selectedAgency.commission) : "—"}</strong></div>
-              <p><span>Importe</span><strong>{formatPaymentCurrency(previewAmountCents / 100, currency)}</strong></p>
-              <p><span>Comisión estimada</span><strong>{formatPaymentCurrency(previewCommissionCents / 100, currency)}</strong></p>
-              <p><span>Neto para la agencia</span><strong>{formatPaymentCurrency(previewNetCents / 100, currency)}</strong></p>
-              {!previewValid && amount && (
-                <small>Escribe un importe positivo con hasta 2 decimales para ver el cálculo.</small>
-              )}
-            </div>
+            <p className="payment-secure-note">Los enlaces individuales usan HTTPS. Si dejas un campo vacío, se utiliza la configuración general del servidor.</p>
             {paymentError && (
               <p className="login-error payment-action-error" role="alert">
                 {paymentError}
               </p>
             )}
             <div className="payment-secure-note"><span className="secure-dot" />El enlace se guarda de forma segura con tu sesión de IntegratPay.</div>
-            <button
-              className="button-primary create-link-button"
-              type="submit"
-              disabled={paymentPending || !agencies.length}
-            >
-              <Icon name="link" size={16} />
-              {paymentPending ? "Creando enlace..." : "Generar link de cobro"}
-            </button>
+            <div className="payment-create-actions">
+              <button
+                className="button-primary create-link-button"
+                type="submit"
+                disabled={paymentPending || !agencies.length}
+              >
+                <Icon name="link" size={16} />
+                {paymentPending ? "Creando enlace..." : "Generar link de cobro"}
+              </button>
+              <button
+                className="button-secondary create-another-button"
+                type="submit"
+                data-create-another="true"
+                disabled={paymentPending || !agencies.length}
+              >
+                {paymentPending ? "Creando enlace..." : "Generar y crear otro"}
+              </button>
+            </div>
           </form>
         </section>
-        <section className="employee-side-card">
-          <div className="side-card-top"><span className="side-card-icon"><Icon name="spark" size={18} /></span><span className="side-card-label">SENCILLO Y SEGURO</span></div>
-          <h3>Un cobro menos que perseguir.</h3><p>Comparte el link por WhatsApp. Te avisaremos cuando tu cliente complete el pago.</p>
-          <div className="steps-list"><div><span>1</span><p>Genera el link<small>Solo necesitas los datos de la reserva.</small></p></div><div><span>2</span><p>Compártelo<small>Envía el mensaje listo por WhatsApp.</small></p></div><div><span>3</span><p>Confirma el pago<small>El estado se actualiza en tu lista.</small></p></div></div>
-          <div className="support-note">¿Tienes dudas? <button type="button">Contacta a tu administrador</button></div>
-        </section>
       </div>
+      {agencyLogoSettingsOpen && selectedAgencyName && (
+        <Modal
+          title={`Configuración de agencia · ${selectedAgencyName}`}
+          subtitle="Previsualiza y guarda el logo de esta agencia en este navegador."
+          onClose={() => setAgencyLogoSettingsOpen(false)}
+        >
+          <div className="agency-logo-settings-content">
+            <BrandLogoEditor
+              title={`Logo de ${selectedAgencyName}`}
+              description="Pega una URL HTTPS; no se modifica Supabase ni Storage."
+              value={agencyLogoUrl ?? ""}
+              previewName={selectedAgencyName}
+              onSave={onSaveAgencyLogo}
+            />
+            {agencyLogoError && (
+              <p className="data-load-error" role="alert">
+                {agencyLogoError}
+              </p>
+            )}
+          </div>
+        </Modal>
+      )}
       <section className="panel employee-links">
-        <div className="panel-header"><div><h2>{section === "Cobros" ? "Mis links de cobro" : "Links recientes"} <span className="count-pill">{payments.length}</span></h2><p>Consulta el estado de los links que has generado.</p></div><button className="filter-button" type="button"><Icon name="clock" size={14} />Más recientes</button></div>
+        <div className="panel-header"><div><h2>{section === "Cobros" ? "Mis links de cobro" : "Links recientes"} <span className="count-pill">{recentPayments.length}</span></h2><p>Consulta el estado de los links que has generado.</p></div><button className="filter-button" type="button"><Icon name="clock" size={14} />Más recientes</button></div>
+        {cancelPaymentError && (
+          <p className="data-load-error payment-cancel-error" role="alert">
+            {cancelPaymentError}
+          </p>
+        )}
         <div className="agency-table-wrap">
           <table className="agency-table links-table">
-            <thead><tr><th>DETALLE DEL COBRO</th><th>MONTO</th><th>ESTADO</th><th>FECHA</th><th>MENSAJE</th></tr></thead>
-            <tbody>{payments.map((payment) => {
+            <thead><tr><th>DETALLE DEL COBRO</th><th>MONTO</th><th>ESTADO</th><th>FECHA</th><th>ACCIONES</th></tr></thead>
+            <tbody>{recentPayments.map((payment) => {
               const whatsappHref = getWhatsAppHref(payment, appBaseUrl);
+              const lastPaymentChannel = lastPaymentChannels[payment.id];
               return (
                 <tr key={payment.id}>
-                  <td><div className="reservation-cell"><span className="reservation-icon"><Icon name="link" size={15} /></span><span><strong>{payment.tourist}</strong><small>{payment.reservation}</small><small className="payment-link-preview">{payment.link}</small></span></div></td>
+                  <td>
+                    <div className="reservation-cell">
+                      <span className="reservation-icon"><Icon name="link" size={15} /></span>
+                      <span>
+                        <strong>{payment.tourist}</strong>
+                        <small>{payment.reservation}</small>
+                        <small className="payment-link-preview">{payment.link}</small>
+                        {lastPaymentChannel && (
+                          <small className="last-payment-channel">
+                            Último canal: {paymentChannelNames[lastPaymentChannel.channel]} ·{" "}
+                            {lastPaymentChannel.action === "copied" ? "copiado" : "abierto"}
+                          </small>
+                        )}
+                      </span>
+                    </div>
+                  </td>
                   <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
                   <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
                   <td className="date-cell">{payment.date}</td>
@@ -1223,15 +3340,54 @@ function EmployeeView({
                           href={whatsappHref}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={() =>
+                            onRecordPaymentChannel(payment.id, "whatsapp", "opened")
+                          }
                         >
-                          Enviar por WhatsApp
+                          Reenviar por WhatsApp
                         </a>
+                      )}
+                      {payment.status === "Pagado" ? (
+                        <span className="payment-archive-protected">Pagado · protegido</span>
+                      ) : confirmCancelId === payment.id ? (
+                        <span className="payment-cancel-confirmation" role="group" aria-label={`Confirmar cancelación de ${payment.reservation}`}>
+                          <span>¿Cancelar?</span>
+                          <button
+                            className="cancel-payment-confirm"
+                            type="button"
+                            onClick={() => void onCancelPayment(payment.id)}
+                            disabled={cancelPaymentPendingId === payment.id}
+                          >
+                            {cancelPaymentPendingId === payment.id ? "Cancelando..." : "Confirmar"}
+                          </button>
+                          <button
+                            className="cancel-payment-back"
+                            type="button"
+                            onClick={() => setConfirmCancelId("")}
+                            disabled={cancelPaymentPendingId === payment.id}
+                          >
+                            Volver
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          className="cancel-payment-button"
+                          type="button"
+                          onClick={() => setConfirmCancelId(payment.id)}
+                          disabled={Boolean(cancelPaymentPendingId)}
+                        >
+                          Cancelar link
+                        </button>
                       )}
                     </div>
                   </td>
                 </tr>
               );
-            })}</tbody>
+            })}
+              {!recentPayments.length && (
+                <tr><td className="empty-table" colSpan={5}>No hay links recientes para mostrar.</td></tr>
+              )}
+            </tbody>
           </table>
         </div>
         <div className="table-footer"><span>Monedas disponibles: <strong>USD, DOP y EUR (€)</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>

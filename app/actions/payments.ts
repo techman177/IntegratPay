@@ -6,7 +6,16 @@ import {
   calculateCommissionCents,
   formatCurrencyAmount,
 } from "@/lib/payments/money";
+import { isValidPaymentHttpsLink } from "@/lib/payments/methods";
+import { getMatrixAdminAccess } from "@/lib/auth/matrix-admin";
 import { createClient } from "@/lib/supabase/server";
+import type { PaymentMarket } from "@/lib/demo-data";
+import {
+  buildPaymentWhatsAppMessage,
+  buildWhatsAppUrl,
+  normalizeWhatsAppPhone,
+  type PaymentMessageLanguage,
+} from "@/lib/payments/whatsapp";
 
 export type PaymentCurrency = "USD" | "DOP" | "EUR";
 export type NewPaymentStatus = "pending" | "draft";
@@ -27,6 +36,14 @@ export type CreatePaymentLinkInput = {
   amount: string | number;
   expires_at?: string;
   status?: NewPaymentStatus;
+  market?: PaymentMarket;
+  wetravel_link?: string;
+  handypay_link?: string;
+  pagadito_link?: string;
+  binance_pay_link?: string;
+  reservation_note?: string;
+  message_language?: PaymentMessageLanguage;
+  public_base_url?: string;
 };
 
 export type PaymentLinkRecord = {
@@ -38,14 +55,17 @@ export type PaymentLinkRecord = {
   customer_email: string | null;
   reservation_code: string;
   description: string | null;
+  market: PaymentMarket;
+  wetravel_link: string | null;
+  handypay_link: string | null;
+  pagadito_link: string | null;
+  binance_pay_link: string | null;
   currency: PaymentCurrency;
   amount: number;
-  commission_rate_snapshot: number;
-  commission_amount: number;
-  net_agency_amount: number;
   provider: "tilopay";
   status: PaymentLinkStatus;
   whatsapp_message: string | null;
+  whatsapp_url: string | null;
   expires_at: string | null;
   created_at: string;
 };
@@ -54,9 +74,62 @@ export type CreatePaymentLinkResult =
   | { ok: true; data: PaymentLinkRecord }
   | { ok: false; error: string };
 
+export type UpdatePaymentLinksInput = {
+  id: string;
+  market: PaymentMarket;
+  wetravel_link: string;
+  handypay_link: string;
+  pagadito_link: string;
+  binance_pay_link: string;
+};
+
+export type UpdatePaymentLinksResult =
+  | { ok: true; data: UpdatePaymentLinksInput }
+  | { ok: false; error: string };
+
+export type PaymentLinkManagementRecord = {
+  id: string;
+  short_code: string;
+  customer_name: string;
+  reservation_code: string;
+  market: PaymentMarket;
+  wetravel_link: string | null;
+  handypay_link: string | null;
+  pagadito_link: string | null;
+  binance_pay_link: string | null;
+  currency: PaymentCurrency;
+  amount: number;
+  status: PaymentLinkStatus;
+  created_at: string;
+};
+
+export type PaymentLinksPageResult =
+  | {
+      ok: true;
+      data: PaymentLinkManagementRecord[];
+      count: number;
+    }
+  | { ok: false; error: string };
+
+export type CancelPaymentLinkResult =
+  | { ok: true; id: string }
+  | { ok: false; error: string };
+
+export type PaymentLinkFilters = {
+    status?: PaymentLinkStatus | "all";
+    currency?: PaymentCurrency | "all";
+    market?: PaymentMarket | "all";
+    agency_id?: string | "all";
+};
+
+export type PaymentLinksCsvResult =
+    | { ok: true; csv: string }
+    | { ok: false; error: string };
+
 const sessionExpiredMessage = "Sesión expirada. Inicia sesión nuevamente.";
+const paymentLinksPageSize = 50;
 const insertedColumns =
-  "id, short_code, agency_id, customer_name, customer_phone, customer_email, reservation_code, description, currency, amount, commission_rate_snapshot, commission_amount, net_agency_amount, provider, status, whatsapp_message, expires_at, created_at";
+  "id, short_code, agency_id, customer_name, customer_phone, customer_email, reservation_code, description, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link, currency, amount, provider, status, whatsapp_message, expires_at, created_at";
 
 function failureMessage(error: unknown): string {
   return error instanceof Error
@@ -72,6 +145,49 @@ function makeReservationCode(): string {
 
 function makeShortCode(): string {
   return randomBytes(6).toString("base64url");
+}
+
+function parsePaymentMarket(value: unknown): PaymentMarket | null {
+  return value === "colombia" || value === "usa" || value === "europa"
+    ? value
+    : null;
+}
+
+function parseProviderLink(
+  value: unknown,
+  fieldName: string,
+): { ok: true; link: string | null } | { ok: false; error: string } {
+  if (value !== undefined && value !== null && typeof value !== "string") {
+    return { ok: false, error: `El enlace de ${fieldName} no es válido.` };
+  }
+
+  const link = typeof value === "string" ? value.trim() : "";
+  if (link && !isValidPaymentHttpsLink(link)) {
+    return {
+      ok: false,
+      error: `El enlace de ${fieldName} debe comenzar con https:// y ser válido.`,
+    };
+  }
+
+  return { ok: true, link: link || null };
+}
+
+function normalizePublicBaseUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol !== "https:" && url.protocol !== "http:") ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      (process.env.NODE_ENV === "production" && url.protocol !== "https:")
+    ) {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
 }
 
 export async function createPaymentLinkAction(
@@ -100,6 +216,8 @@ export async function createPaymentLinkAction(
     ["customer_phone", input.customer_phone],
     ["customer_email", input.customer_email],
     ["description", input.description],
+    ["reservation_note", input.reservation_note],
+    ["public_base_url", input.public_base_url],
   ] as const;
   for (const [fieldName, value] of optionalFields) {
     if (value !== undefined && value !== null && typeof value !== "string") {
@@ -107,10 +225,7 @@ export async function createPaymentLinkAction(
     }
   }
 
-  const customerPhone =
-    typeof input.customer_phone === "string"
-      ? input.customer_phone.trim() || null
-      : null;
+  const customerPhone = normalizeWhatsAppPhone(input.customer_phone);
   const customerEmail =
     typeof input.customer_email === "string"
       ? input.customer_email.trim() || null
@@ -119,6 +234,36 @@ export async function createPaymentLinkAction(
     typeof input.description === "string"
       ? input.description.trim() || null
       : null;
+  const reservationNote =
+    typeof input.reservation_note === "string"
+      ? input.reservation_note.trim()
+      : "";
+  if (reservationNote.length > 120) {
+    return { ok: false, error: "La nota de reserva no puede superar 120 caracteres." };
+  }
+  const messageLanguage =
+    input.message_language === undefined ? "es" : input.message_language;
+  if (
+    messageLanguage !== "es" &&
+    messageLanguage !== "en" &&
+    messageLanguage !== "it"
+  ) {
+    return { ok: false, error: "Selecciona un idioma válido para el mensaje." };
+  }
+  const publicBaseUrlInput =
+    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+    (typeof input.public_base_url === "string"
+      ? input.public_base_url.trim()
+      : "");
+  const publicBaseUrl = publicBaseUrlInput
+    ? normalizePublicBaseUrl(publicBaseUrlInput)
+    : null;
+  if (publicBaseUrlInput && !publicBaseUrl) {
+    return {
+      ok: false,
+      error: "La URL pública de la aplicación no es válida para WhatsApp.",
+    };
+  }
 
   if (
     customerEmail &&
@@ -182,6 +327,24 @@ export async function createPaymentLinkAction(
       ok: false,
       error: "El estado inicial debe ser pending o draft.",
     };
+  }
+
+  const market = input.market === undefined ? "usa" : parsePaymentMarket(input.market);
+  if (!market) {
+    return { ok: false, error: "Selecciona un mercado válido." };
+  }
+
+  const providerLinks = {
+    wetravel_link: parseProviderLink(input.wetravel_link, "WeTravel"),
+    handypay_link: parseProviderLink(input.handypay_link, "HandyPay"),
+    pagadito_link: parseProviderLink(input.pagadito_link, "Pagadito"),
+    binance_pay_link: parseProviderLink(input.binance_pay_link, "Binance Pay"),
+  };
+  const invalidProviderLink = Object.values(providerLinks).find(
+    (result) => !result.ok,
+  );
+  if (invalidProviderLink && !invalidProviderLink.ok) {
+    return { ok: false, error: invalidProviderLink.error };
   }
 
   let supabase;
@@ -257,16 +420,18 @@ export async function createPaymentLinkAction(
 
   for (let attempt = 0; attempt <= 3; attempt += 1) {
     const shortCode = makeShortCode();
-    const paymentPath = `/pay/${shortCode}`;
-    const paymentUrl = paymentPath;
-    const whatsappMessage = [
-      `Hola ${customerName},`,
-      `Aquí tienes tu enlace de pago para ${agencyResult.data.name}.`,
-      ...(description ? [`Servicio: ${description}.`] : []),
-      `Monto: ${formatCurrencyAmount(amount, currency)}.`,
-      `Código de reserva: ${reservationCode}.`,
-      `Enlace: ${paymentUrl}`,
-    ].join(" ");
+    const paymentUrl = `${publicBaseUrl ?? ""}/pay/${shortCode}`;
+    const whatsappMessage = buildPaymentWhatsAppMessage({
+      language: messageLanguage,
+      agencyName: agencyResult.data.name,
+      customerName,
+      amount: formatCurrencyAmount(amount, currency),
+      serviceDescription: description,
+      reservationNote: reservationNote || null,
+      reference: reservationCode,
+      paymentUrl,
+    });
+    const whatsappUrl = buildWhatsAppUrl(customerPhone, whatsappMessage);
 
     let insertResult;
     try {
@@ -281,6 +446,19 @@ export async function createPaymentLinkAction(
           customer_email: customerEmail,
           reservation_code: reservationCode,
           description,
+          market,
+          wetravel_link: providerLinks.wetravel_link.ok
+            ? providerLinks.wetravel_link.link
+            : null,
+          handypay_link: providerLinks.handypay_link.ok
+            ? providerLinks.handypay_link.link
+            : null,
+          pagadito_link: providerLinks.pagadito_link.ok
+            ? providerLinks.pagadito_link.link
+            : null,
+          binance_pay_link: providerLinks.binance_pay_link.ok
+            ? providerLinks.binance_pay_link.link
+            : null,
           currency,
           amount,
           commission_rate_snapshot: commissionRateSnapshot,
@@ -318,14 +496,17 @@ export async function createPaymentLinkAction(
       customer_email: row.customer_email,
       reservation_code: row.reservation_code,
       description: row.description,
+      market: row.market,
+      wetravel_link: row.wetravel_link,
+      handypay_link: row.handypay_link,
+      pagadito_link: row.pagadito_link,
+      binance_pay_link: row.binance_pay_link,
       currency: row.currency,
       amount: Number(row.amount),
-      commission_rate_snapshot: Number(row.commission_rate_snapshot),
-      commission_amount: Number(row.commission_amount),
-      net_agency_amount: Number(row.net_agency_amount),
       provider: row.provider,
       status: row.status,
       whatsapp_message: row.whatsapp_message,
+      whatsapp_url: whatsappUrl,
       expires_at: row.expires_at,
       created_at: row.created_at,
     };
@@ -337,4 +518,480 @@ export async function createPaymentLinkAction(
     ok: false,
     error: "No se pudo generar un código único después de varios intentos.",
   };
+}
+
+export async function updatePaymentLinksAction(
+  input: UpdatePaymentLinksInput,
+): Promise<UpdatePaymentLinksResult> {
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Los datos de los enlaces no son válidos." };
+  }
+
+  const id = typeof input.id === "string" ? input.id.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return { ok: false, error: "El identificador del cobro no es válido." };
+  }
+
+  const market = parsePaymentMarket(input.market);
+  if (!market) {
+    return { ok: false, error: "Selecciona un mercado válido." };
+  }
+
+  const providerLinks = {
+    wetravel_link: parseProviderLink(input.wetravel_link, "WeTravel"),
+    handypay_link: parseProviderLink(input.handypay_link, "HandyPay"),
+    pagadito_link: parseProviderLink(input.pagadito_link, "Pagadito"),
+    binance_pay_link: parseProviderLink(input.binance_pay_link, "Binance Pay"),
+  };
+  const invalidProviderLink = Object.values(providerLinks).find(
+    (result) => !result.ok,
+  );
+  if (invalidProviderLink && !invalidProviderLink.ok) {
+    return { ok: false, error: invalidProviderLink.error };
+  }
+
+  let access;
+  try {
+    access = await getMatrixAdminAccess();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (access.status !== "authorized") {
+    return {
+      ok: false,
+      error:
+        access.status === "forbidden"
+          ? "No tienes permiso para editar enlaces de pago."
+          : sessionExpiredMessage,
+    };
+  }
+
+  let supabase;
+  try {
+    supabase = await createClient();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+
+  let result;
+  try {
+    result = await supabase
+      .from("payment_links")
+      .update({
+        market,
+        wetravel_link: providerLinks.wetravel_link.ok
+          ? providerLinks.wetravel_link.link
+          : null,
+        handypay_link: providerLinks.handypay_link.ok
+          ? providerLinks.handypay_link.link
+          : null,
+        pagadito_link: providerLinks.pagadito_link.ok
+          ? providerLinks.pagadito_link.link
+          : null,
+        binance_pay_link: providerLinks.binance_pay_link.ok
+          ? providerLinks.binance_pay_link.link
+          : null,
+      })
+      .eq("id", id)
+      .select(
+        "id, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link",
+      )
+      .maybeSingle();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (result.error) {
+    return { ok: false, error: result.error.message };
+  }
+  if (!result.data) {
+    return {
+      ok: false,
+      error: "No se encontró el cobro o no tienes permiso para editarlo.",
+    };
+  }
+
+  revalidatePath("/");
+  return {
+    ok: true,
+    data: {
+      id: result.data.id,
+      market: result.data.market,
+      wetravel_link: result.data.wetravel_link ?? "",
+      handypay_link: result.data.handypay_link ?? "",
+      pagadito_link: result.data.pagadito_link ?? "",
+      binance_pay_link: result.data.binance_pay_link ?? "",
+    },
+  };
+}
+
+export async function loadPaymentLinksPageAction(
+  offset: number,
+  filters: PaymentLinkFilters = {},
+): Promise<PaymentLinksPageResult> {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    return { ok: false, error: "La página solicitada no es válida." };
+  }
+  const validationError = validatePaymentLinkFilters(filters);
+  if (validationError) return { ok: false, error: validationError };
+
+  let access;
+  try {
+    access = await getMatrixAdminAccess();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (access.status !== "authorized") {
+    return {
+      ok: false,
+      error:
+        access.status === "forbidden"
+          ? "No tienes permiso para consultar los enlaces de pago."
+          : sessionExpiredMessage,
+    };
+  }
+
+  let supabase;
+  try {
+    supabase = await createClient();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+
+  let result;
+  try {
+    let query = supabase
+      .from("payment_links")
+      .select(
+        "id, short_code, customer_name, reservation_code, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link, currency, amount, status, created_at",
+        { count: "exact" },
+      )
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
+    if (filters.status && filters.status !== "all") {
+      query = query.eq("status", filters.status);
+    }
+    if (filters.currency && filters.currency !== "all") {
+      query = query.eq("currency", filters.currency);
+    }
+    if (filters.market && filters.market !== "all") {
+      query = query.eq("market", filters.market);
+    }
+    if (filters.agency_id && filters.agency_id !== "all") {
+      query = query.eq("agency_id", filters.agency_id);
+    }
+    result = await query.range(offset, offset + paymentLinksPageSize - 1);
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (result.error) {
+    return { ok: false, error: result.error.message };
+  }
+  if (result.count === null) {
+    return {
+      ok: false,
+      error: "Supabase no devolvió el total de enlaces de pago.",
+    };
+  }
+  return {
+    ok: true,
+    data: (result.data ?? []) as PaymentLinkManagementRecord[],
+    count: result.count,
+  };
+}
+
+export async function cancelPaymentLinkAction(
+  paymentId: string,
+): Promise<CancelPaymentLinkResult> {
+  const id = typeof paymentId === "string" ? paymentId.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return { ok: false, error: "El identificador del cobro no es válido." };
+  }
+
+  let supabase;
+  try {
+    supabase = await createClient();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+
+  let authResult;
+  try {
+    authResult = await supabase.auth.getUser();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (authResult.error) {
+    if (authResult.error.name === "AuthSessionMissingError") {
+      return { ok: false, error: sessionExpiredMessage };
+    }
+    return { ok: false, error: authResult.error.message };
+  }
+  if (!authResult.data.user) {
+    return { ok: false, error: sessionExpiredMessage };
+  }
+
+  let result;
+  try {
+    result = await supabase
+      .from("payment_links")
+      .update({ status: "cancelled" })
+      .eq("id", id)
+      .neq("status", "paid")
+      .select("id, status")
+      .maybeSingle();
+  } catch (error) {
+    return { ok: false, error: failureMessage(error) };
+  }
+  if (result.error) {
+    const permissionDenied = result.error.code === "42501";
+    const statusNotAllowed =
+      result.error.code === "23514" || result.error.code === "22P02";
+    return {
+      ok: false,
+      error: permissionDenied
+        ? "Tu rol no tiene permiso para cancelar este link según las políticas RLS."
+        : statusNotAllowed
+          ? `El esquema de Supabase no admite el estado "cancelled". Se requiere una migración aditiva del estado de payment_links. Detalle: ${result.error.message}`
+          : `No se pudo cancelar el link: ${result.error.message}`,
+    };
+  }
+  if (!result.data) {
+    let currentStatus;
+    try {
+      currentStatus = await supabase
+        .from("payment_links")
+        .select("status")
+        .eq("id", id)
+        .maybeSingle();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+    if (currentStatus.error) {
+      return { ok: false, error: currentStatus.error.message };
+    }
+    if (currentStatus.data?.status === "paid") {
+      return {
+        ok: false,
+        error: "Los cobros pagados no se pueden cancelar desde el panel de agencia.",
+      };
+    }
+    if (!currentStatus.data) {
+      return {
+        ok: false,
+        error: "El link no existe o no está visible según las políticas RLS.",
+      };
+    }
+    return {
+      ok: false,
+      error: "RLS no permitió actualizar el estado de este link.",
+    };
+  }
+  if (result.data.status !== "cancelled") {
+    return {
+      ok: false,
+      error: "Supabase no confirmó la cancelación del link.",
+    };
+  }
+
+  revalidatePath("/");
+  return { ok: true, id };
+}
+
+export async function duplicatePaymentLinkAction(
+  paymentId: string,
+): Promise<CreatePaymentLinkResult> {
+    const id = typeof paymentId === "string" ? paymentId.trim() : "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      return { ok: false, error: "El identificador del cobro no es válido." };
+    }
+
+    let access;
+    try {
+      access = await getMatrixAdminAccess();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+    if (access.status !== "authorized") {
+      return {
+        ok: false,
+        error:
+          access.status === "forbidden"
+            ? "No tienes permiso para duplicar enlaces de pago."
+            : sessionExpiredMessage,
+      };
+    }
+
+    let supabase;
+    try {
+      supabase = await createClient();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+
+    let result;
+    try {
+      result = await supabase
+        .from("payment_links")
+        .select(
+          "agency_id, customer_name, customer_phone, customer_email, description, currency, amount, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link",
+        )
+        .eq("id", id)
+        .maybeSingle();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+    if (result.error) return { ok: false, error: result.error.message };
+    if (!result.data) {
+      return { ok: false, error: "No se encontró el cobro o RLS no permite leerlo." };
+    }
+
+    return createPaymentLinkAction({
+      agency_id: result.data.agency_id,
+      customer_name: result.data.customer_name,
+      customer_phone: result.data.customer_phone ?? undefined,
+      customer_email: result.data.customer_email ?? undefined,
+      description: result.data.description ?? undefined,
+      currency: result.data.currency,
+      amount: Number(result.data.amount).toFixed(2),
+      market: result.data.market,
+      wetravel_link: result.data.wetravel_link ?? "",
+      handypay_link: result.data.handypay_link ?? "",
+      pagadito_link: result.data.pagadito_link ?? "",
+      binance_pay_link: result.data.binance_pay_link ?? "",
+      status: "pending",
+    });
+}
+
+export async function exportPaymentLinksCsvAction(
+  filters: PaymentLinkFilters = {},
+): Promise<PaymentLinksCsvResult> {
+    const validationError = validatePaymentLinkFilters(filters);
+    if (validationError) return { ok: false, error: validationError };
+
+    let access;
+    try {
+      access = await getMatrixAdminAccess();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+    if (access.status !== "authorized") {
+      return {
+        ok: false,
+        error:
+          access.status === "forbidden"
+            ? "No tienes permiso para exportar cobros."
+            : sessionExpiredMessage,
+      };
+    }
+
+    let supabase;
+    try {
+      supabase = await createClient();
+    } catch (error) {
+      return { ok: false, error: failureMessage(error) };
+    }
+
+    const csvRows = [
+      ["Reserva", "Estado", "Moneda", "Importe", "Mercado", "Fecha UTC"],
+    ];
+    for (let offset = 0; ; offset += 1000) {
+      let result;
+      try {
+        let query = supabase
+          .from("payment_links")
+          .select("reservation_code, status, currency, amount, market, created_at")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false });
+        if (filters.status && filters.status !== "all") {
+          query = query.eq("status", filters.status);
+        }
+        if (filters.currency && filters.currency !== "all") {
+          query = query.eq("currency", filters.currency);
+        }
+        if (filters.market && filters.market !== "all") {
+          query = query.eq("market", filters.market);
+        }
+        if (filters.agency_id && filters.agency_id !== "all") {
+          query = query.eq("agency_id", filters.agency_id);
+        }
+        result = await query.range(offset, offset + 999);
+      } catch (error) {
+        return { ok: false, error: failureMessage(error) };
+      }
+      if (result.error) return { ok: false, error: result.error.message };
+
+      const rows = result.data ?? [];
+      for (const row of rows) {
+        csvRows.push([
+          row.reservation_code,
+          row.status,
+          row.currency,
+          Number(row.amount).toFixed(2),
+          row.market,
+          row.created_at,
+        ]);
+      }
+      if (rows.length < 1000) break;
+    }
+
+    return {
+      ok: true,
+      csv: csvRows
+        .map((row) => row.map(csvCell).join(","))
+        .join("\r\n"),
+    };
+}
+
+function validatePaymentLinkFilters(
+  filters: PaymentLinkFilters,
+): string | null {
+    if (!filters || typeof filters !== "object") {
+      return "Los filtros de cobros no son válidos.";
+    }
+    const validStatuses: PaymentLinkStatus[] = [
+      "pending",
+      "draft",
+      "paid",
+      "expired",
+      "cancelled",
+      "refunded",
+    ];
+    if (
+      filters.status !== undefined &&
+      filters.status !== "all" &&
+      !validStatuses.includes(filters.status)
+    ) {
+      return "El filtro de estado no es válido.";
+    }
+    const validCurrencies: PaymentCurrency[] = ["USD", "DOP", "EUR"];
+    if (
+      filters.currency !== undefined &&
+      filters.currency !== "all" &&
+      !validCurrencies.includes(filters.currency)
+    ) {
+      return "El filtro de moneda no es válido.";
+    }
+    const validMarkets: PaymentMarket[] = ["colombia", "usa", "europa"];
+    if (
+      filters.market !== undefined &&
+      filters.market !== "all" &&
+      !validMarkets.includes(filters.market)
+    ) {
+      return "El filtro de mercado no es válido.";
+    }
+    if (
+      filters.agency_id !== undefined &&
+      filters.agency_id !== "all" &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        filters.agency_id,
+      )
+    ) {
+      return "El filtro de agencia no es válido.";
+    }
+    return null;
+}
+
+function csvCell(value: string): string {
+  const safeValue = /^[\s]*[=+\-@]/.test(value) ? `'${value}` : value;
+  return `"${safeValue.replace(/"/g, '""')}"`;
 }
