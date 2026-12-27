@@ -648,7 +648,7 @@ export async function loadPaymentLinksPageAction(
 
   let access;
   try {
-    access = await getMatrixAdminAccess();
+    access = await getProfileAccess();
   } catch (error) {
     return { ok: false, error: failureMessage(error) };
   }
@@ -679,6 +679,19 @@ export async function loadPaymentLinksPageAction(
       )
       .order("created_at", { ascending: false })
       .order("id", { ascending: false });
+    if (access.profile.role === "matrix_admin") {
+      if (filters.agency_id && filters.agency_id !== "all") {
+        query = query.eq("agency_id", filters.agency_id);
+      }
+    } else {
+      if (!access.profile.agency_id) {
+        return {
+          ok: false,
+          error: "Tu perfil no tiene una agencia asignada.",
+        };
+      }
+      query = query.eq("agency_id", access.profile.agency_id);
+    }
     if (filters.status && filters.status !== "all") {
       query = query.eq("status", filters.status);
     }
@@ -687,9 +700,6 @@ export async function loadPaymentLinksPageAction(
     }
     if (filters.market && filters.market !== "all") {
       query = query.eq("market", filters.market);
-    }
-    if (filters.agency_id && filters.agency_id !== "all") {
-      query = query.eq("agency_id", filters.agency_id);
     }
     result = await query.range(offset, offset + paymentLinksPageSize - 1);
   } catch (error) {
@@ -748,7 +758,7 @@ export async function cancelPaymentLinkAction(
       .from("payment_links")
       .update({ status: "cancelled" })
       .eq("id", id)
-      .neq("status", "paid");
+      .in("status", ["pending", "draft", "expired"]);
     if (access.profile.role !== "matrix_admin") {
       query = query.eq("agency_id", access.profile.agency_id);
     }
@@ -790,6 +800,15 @@ export async function cancelPaymentLinkAction(
       return {
         ok: false,
         error: "Los cobros pagados no se pueden cancelar desde el panel de agencia.",
+      };
+    }
+    if (
+      currentStatus.data &&
+      !["pending", "draft", "expired"].includes(currentStatus.data.status)
+    ) {
+      return {
+        ok: false,
+        error: "Este cobro no se puede cancelar en su estado actual.",
       };
     }
     if (!currentStatus.data) {

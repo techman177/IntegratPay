@@ -35,7 +35,6 @@ import {
 } from "@/app/actions/team";
 import {
   type Agency,
-  type MatrixAgencySetting,
   type MatrixSummary,
   type MatrixTeamMember,
   type Payment,
@@ -803,7 +802,7 @@ export default function Dashboard({
   paymentListCount: number;
   matrixSummary: MatrixSummary;
   teamMembers: MatrixTeamMember[];
-  profileAgencySetting: MatrixAgencySetting | null;
+  profileAgencySetting: Agency | null;
   profileAgencyConfigError: string | null;
   teamAccessError: string | null;
   loadError: string | null;
@@ -811,6 +810,7 @@ export default function Dashboard({
   const role = userRole;
   const [agencies, setAgencies] = useState(initialAgencies);
   const [payments, setPayments] = useState(initialPayments);
+  const [agencySummary, setAgencySummary] = useState(matrixSummary);
   const [teamMembersState, setTeamMembersState] = useState(teamMembers);
   const [managedPayments, setManagedPayments] = useState(initialPayments);
   const [managedPaymentCount, setManagedPaymentCount] =
@@ -1313,6 +1313,9 @@ export default function Dashboard({
   }
 
   async function cancelPayment(paymentId: string) {
+    const paymentBeingCancelled =
+      payments.find((payment) => payment.id === paymentId) ??
+      managedPayments.find((payment) => payment.id === paymentId);
     setCancelPaymentPendingId(paymentId);
     setCancelPaymentError("");
     try {
@@ -1335,6 +1338,30 @@ export default function Dashboard({
             : payment,
         ),
       );
+      if (paymentBeingCancelled?.status === "Pendiente") {
+        const currency = paymentBeingCancelled.currency ?? "USD";
+        setAgencySummary((current) => {
+          const currencyTotals = current.currencies[currency];
+          const pendingCount = Math.max(0, currencyTotals.pendingCount - 1);
+          const pendingAmountCents = Math.max(
+            0,
+            Math.round(currencyTotals.pendingAmount * 100) -
+              Math.round(paymentBeingCancelled.amount * 100),
+          );
+          return {
+            ...current,
+            pendingCount: Math.max(0, current.pendingCount - 1),
+            currencies: {
+              ...current.currencies,
+              [currency]: {
+                ...currencyTotals,
+                pendingCount,
+                pendingAmount: pendingAmountCents / 100,
+              },
+            },
+          };
+        });
+      }
       setCreatedPayment((current) =>
         current?.id === result.id ? null : current,
       );
@@ -1372,9 +1399,9 @@ export default function Dashboard({
   function exportSummaryCsv() {
     const rows: (string | number)[][] = [
       ["Tipo", "Moneda", "Pendientes", "Importe pendiente", "Pagados", "Importe pagado"],
-      ["Agencias visibles", "", matrixSummary.agencyCount, "", "", ""],
+      ["Agencias visibles", "", agencySummary.agencyCount, "", "", ""],
       ...(["USD", "DOP", "EUR"] as PaymentCurrency[]).map((currency) => {
-        const totals = matrixSummary.currencies[currency];
+        const totals = agencySummary.currencies[currency];
         return [
           "Resumen",
           currency,
@@ -1697,10 +1724,10 @@ export default function Dashboard({
           {role === "admin" ? (
             <>
               <button className={`nav-item ${activeSection === "Agencias" ? "nav-active" : ""}`} onClick={() => setActiveSection("Agencias")}><Icon name="building" /><span>Agencias</span><span className="nav-count">{agencies.length}</span></button>
-              <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => setActiveSection("Cobros")}><Icon name="receipt" /><span>Cobros</span><span className="nav-count">{payments.length}</span></button>
+            <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => { setActiveSection("Cobros"); void loadPaymentPage(0); }}><Icon name="receipt" /><span>Cobros</span><span className="nav-count">{managedPaymentCount}</span></button>
             </>
           ) : (
-            <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => setActiveSection("Cobros")}><Icon name="receipt" /><span>Mis cobros</span></button>
+            <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => { setActiveSection("Cobros"); void loadPaymentPage(0); }}><Icon name="receipt" /><span>Mis cobros</span><span className="nav-count">{managedPaymentCount}</span></button>
           )}
           {role === "admin" && <button className={`nav-item ${activeSection === "Equipo" ? "nav-active" : ""}`} onClick={() => setActiveSection("Equipo")}><Icon name="users" /><span>Equipo</span></button>}
           {!isEmployee && <button className={`nav-item ${activeSection === "Configuración" ? "nav-active" : ""}`} onClick={() => setActiveSection("Configuración")}><Icon name="settings" /><span>Configuración</span></button>}
@@ -1811,7 +1838,7 @@ export default function Dashboard({
               agencyActionError={agencyActionError}
               section={activeSection}
               administratorName={administratorName}
-              summary={matrixSummary}
+              summary={agencySummary}
               teamMembers={teamMembersState}
               teamAccessError={teamAccessError}
               recentPayments={payments}
@@ -1847,28 +1874,42 @@ export default function Dashboard({
               onEditTeamMember={openTeamMemberEditor}
               teamActionError={teamActionError}
             />
-          ) : role === "owner" ? (
+          ) : role === "owner" && activeSection !== "Cobros" ? (
             <OwnerView
               agencyName={agencyName}
               agencyColor={agencyColor}
+              profileFullName={profile.fullName}
               payments={payments}
-              summary={matrixSummary}
+              summary={agencySummary}
               profileAgencySetting={profileAgencySetting}
               profileAgencyConfigError={profileAgencyConfigError}
               agencyLogoUrl={logoUrls[profileAgencySetting?.id ?? ""] ?? null}
+              onCopyLink={copyPublicLink}
+              onCancelPayment={cancelPayment}
+              cancelPendingId={cancelPaymentPendingId}
+              cancelError={cancelPaymentError}
               section={activeSection}
             />
           ) : (
-            activeSection === "Resumen" ? (
+            role === "employee" && activeSection === "Resumen" ? (
               <AgencySummaryView
                 agencyName={agencyName}
-                summary={matrixSummary}
+                summary={agencySummary}
                 recentPayments={payments}
+                onCopyLink={copyPublicLink}
+                onCancelPayment={cancelPayment}
+                cancelPendingId={cancelPaymentPendingId}
+                cancelError={cancelPaymentError}
               />
             ) : (
               <EmployeeView
                 agencies={selectableAgencies}
-                payments={payments}
+                payments={activeSection === "Cobros" ? managedPayments : payments}
+                paymentCount={managedPaymentCount}
+                paymentOffset={paymentPageOffset}
+                paymentPagePending={paymentPagePending}
+                paymentPageError={paymentPageError}
+                onPaymentPageChange={loadPaymentPage}
                 selectedAgencyId={selectedAgencyId}
                 selectedAgencyName={
                   selectableAgencies.find(
@@ -2750,9 +2791,10 @@ function OwnerAgencySettingsView({
   agency,
   loadError,
 }: {
-  agency: MatrixAgencySetting | null;
+  agency: Agency | null;
   loadError: string | null;
 }) {
+  const [copyFeedback, setCopyFeedback] = useState("");
   if (!agency) {
     return (
       <section className="panel owner-settings-unavailable">
@@ -2761,6 +2803,27 @@ function OwnerAgencySettingsView({
         <p>{loadError ?? "No se muestran datos de otras agencias. La agencia propia solo aparecerá cuando el perfil tenga un agency_id visible bajo RLS."}</p>
       </section>
     );
+  }
+
+  const enabledMethods = agency.enabledPaymentMethods ?? [];
+  const paymentMethodLabels: Record<string, string> = {
+    tilopay: "Tilopay",
+    wetravel: "WeTravel",
+    handypay: "HandyPay",
+    pagadito: "Pagadito",
+    binance_pay: "Binance Pay",
+    western_union: "Western Union",
+  };
+  const settlementDetails = agency.settlementDetails?.trim() ?? "";
+
+  async function copySettlementDetails() {
+    if (!settlementDetails) return;
+    try {
+      await navigator.clipboard.writeText(settlementDetails);
+      setCopyFeedback("Datos de cobro copiados.");
+    } catch {
+      setCopyFeedback("No se pudieron copiar los datos de cobro. Revisa los permisos del navegador.");
+    }
   }
 
   return (
@@ -2774,7 +2837,43 @@ function OwnerAgencySettingsView({
           <div><dt>Comisión de plataforma</dt><dd>{agency.commission.toFixed(2)}%</dd></div>
           <div><dt>Estado</dt><dd><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></dd></div>
         </dl>
-        <p className="matrix-readonly-note">Solo lectura. No se modifican datos porque el permiso UPDATE no está confirmado.</p>
+        <p className="matrix-readonly-note">Solo un administrador matriz puede cambiar la comisión o el estado de la agencia.</p>
+      </section>
+      <section className="panel owner-settings-card owner-settlement-card">
+        <div className="panel-header">
+          <div><h2>Datos para recibir cobros</h2><p>Información de cobro registrada para tu agencia.</p></div>
+        </div>
+        <dl>
+          <div>
+            <dt>Métodos habilitados</dt>
+            <dd>
+              {enabledMethods.length
+                ? enabledMethods.map((method) => paymentMethodLabels[method] ?? method).join(", ")
+                : "No hay métodos habilitados"}
+            </dd>
+          </div>
+        </dl>
+        {enabledMethods.includes("western_union") && (
+          <p className="matrix-readonly-note">Western Union está habilitado para esta agencia.</p>
+        )}
+        <div className="settlement-details">
+          <strong>Instrucciones de pago y liquidación</strong>
+          {settlementDetails ? (
+            <pre>{settlementDetails}</pre>
+          ) : (
+            <p>No hay datos de cobro registrados para esta agencia.</p>
+          )}
+          <button
+            className="button-secondary"
+            type="button"
+            onClick={() => void copySettlementDetails()}
+            disabled={!settlementDetails}
+          >
+            <Icon name="copy" size={14} />Copiar datos de cobro
+          </button>
+          {copyFeedback && <small role="status">{copyFeedback}</small>}
+        </div>
+        <p className="matrix-readonly-note">La edición del color y del logotipo oficial está reservada al administrador matriz. La previsualización de logo del panel solo se guarda en este navegador.</p>
       </section>
     </>
   );
@@ -2783,20 +2882,30 @@ function OwnerAgencySettingsView({
 function OwnerView({
   agencyName,
   agencyColor,
+  profileFullName,
   agencyLogoUrl,
   payments,
   summary,
   profileAgencySetting,
   profileAgencyConfigError,
+  onCopyLink,
+  onCancelPayment,
+  cancelPendingId,
+  cancelError,
   section,
 }: {
   agencyName: string;
   agencyColor: string;
+  profileFullName: string | null;
   agencyLogoUrl: string | null;
   payments: Payment[];
   summary: MatrixSummary;
-  profileAgencySetting: MatrixAgencySetting | null;
+  profileAgencySetting: Agency | null;
   profileAgencyConfigError: string | null;
+  onCopyLink: (payment: Payment) => void;
+  onCancelPayment: (paymentId: string) => void | Promise<void>;
+  cancelPendingId: string;
+  cancelError: string;
   section: string;
 }) {
   if (section === "Configuración") {
@@ -2811,7 +2920,7 @@ function OwnerView({
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />ESPACIO DE AGENCIA</div><h1>Hola, Andrés</h1><p>Así va el movimiento de tu agencia este mes.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />ESPACIO DE AGENCIA</div><h1>Hola{profileFullName?.trim() ? `, ${profileFullName.trim()}` : ""}</h1><p>Así va el movimiento de tu agencia este mes.</p></div>
         <button className="button-secondary" type="button" onClick={() => window.print()}><Icon name="arrow" size={15} />Descargar resumen</button>
       </div>
       <div className="stats-grid stats-three owner-stats">
@@ -2836,8 +2945,15 @@ function OwnerView({
         </section>
       </div>
       <section className="panel owner-transactions">
-        <div className="panel-header"><div><h2>{section === "Cobros" ? "Todos los cobros" : "Cobros recientes"}</h2><p>Consulta el estado de tus links de pago y reservas.</p></div><button className="text-link" type="button">Ver todos <Icon name="arrow" size={14} /></button></div>
-        <PaymentTable payments={payments.slice(0, 4)} showDate />
+        <div className="panel-header"><div><h2>Cobros recientes</h2><p>Consulta los enlaces de pago de tu agencia.</p></div></div>
+        {cancelError && <p className="data-load-error payment-cancel-error" role="alert">{cancelError}</p>}
+        <PaymentTable
+          payments={payments.slice(0, 4)}
+          showDate
+          onCopyLink={onCopyLink}
+          onCancelPayment={onCancelPayment}
+          cancelPendingId={cancelPendingId}
+        />
       </section>
     </>
   );
@@ -2847,10 +2963,18 @@ function AgencySummaryView({
   agencyName,
   summary,
   recentPayments,
+  onCopyLink,
+  onCancelPayment,
+  cancelPendingId,
+  cancelError,
 }: {
   agencyName: string;
   summary: MatrixSummary;
   recentPayments: Payment[];
+  onCopyLink: (payment: Payment) => void;
+  onCancelPayment: (paymentId: string) => void | Promise<void>;
+  cancelPendingId: string;
+  cancelError: string;
 }) {
   return (
     <>
@@ -2881,14 +3005,33 @@ function AgencySummaryView({
         })}
       </section>
       <section className="panel owner-transactions">
-        <div className="panel-header"><div><h2>Actividad reciente</h2><p>Últimos enlaces de pago de tu agencia.</p></div></div>
-        <PaymentTable payments={recentPayments.slice(0, 6)} showDate />
+        <div className="panel-header"><div><h2>Cobros recientes</h2><p>Últimos enlaces de pago de tu agencia.</p></div></div>
+        {cancelError && <p className="data-load-error payment-cancel-error" role="alert">{cancelError}</p>}
+        <PaymentTable
+          payments={recentPayments.slice(0, 6)}
+          showDate
+          onCopyLink={onCopyLink}
+          onCancelPayment={onCancelPayment}
+          cancelPendingId={cancelPendingId}
+        />
       </section>
     </>
   );
 }
 
-function PaymentTable({ payments, showDate = false }: { payments: Payment[]; showDate?: boolean }) {
+function PaymentTable({
+  payments,
+  showDate = false,
+  onCopyLink,
+  onCancelPayment,
+  cancelPendingId,
+}: {
+  payments: Payment[];
+  showDate?: boolean;
+  onCopyLink: (payment: Payment) => void;
+  onCancelPayment: (paymentId: string) => void | Promise<void>;
+  cancelPendingId: string;
+}) {
   return (
     <div className="agency-table-wrap">
       <table className="agency-table payment-table">
@@ -2899,16 +3042,96 @@ function PaymentTable({ payments, showDate = false }: { payments: Payment[]; sho
           <td className="money-cell">{formatPaymentCurrency(payment.amount, payment.currency)}</td>
           <td><span className={`payment-status ${payment.status === "Pagado" ? "status-paid" : "status-pending"}`}><span />{payment.status}</span></td>
           {showDate && <td className="date-cell">{payment.date}</td>}
-          <td><button className="table-more" type="button" aria-label={`Opciones del cobro ${payment.id}`}><Icon name="more" /></button></td>
+          <td>
+            <AgencyPaymentActions
+              payment={payment}
+              onCopyLink={onCopyLink}
+              onCancelPayment={onCancelPayment}
+              cancelPending={cancelPendingId === payment.id}
+            />
+          </td>
         </tr>)}</tbody>
       </table>
     </div>
   );
 }
 
+function AgencyPaymentActions({
+  payment,
+  onCopyLink,
+  onCancelPayment,
+  cancelPending,
+}: {
+  payment: Payment;
+  onCopyLink: (payment: Payment) => void;
+  onCancelPayment: (paymentId: string) => void | Promise<void>;
+  cancelPending: boolean;
+}) {
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const canCancel = ["Pendiente", "Borrador", "Vencido"].includes(
+    payment.status,
+  );
+  const href = payment.link ?? (payment.shortCode ? `/pay/${payment.shortCode}` : null);
+
+  return (
+    <details className="agency-payment-menu">
+      <summary className="table-more" aria-label={`Opciones del cobro ${payment.reservation}`}>
+        <Icon name="more" />
+      </summary>
+      <div className="agency-payment-menu-items" role="menu">
+        <button type="button" role="menuitem" onClick={() => onCopyLink(payment)}>
+          <Icon name="copy" size={14} />Copiar link de pago
+        </button>
+        {href ? (
+          <a href={href} target="_blank" rel="noopener noreferrer" role="menuitem">
+            <Icon name="arrow" size={14} />Abrir link de pago
+          </a>
+        ) : (
+          <span>Enlace no disponible</span>
+        )}
+        {canCancel && !confirmCancel && (
+          <button type="button" role="menuitem" onClick={() => setConfirmCancel(true)}>
+            Cancelar cobro
+          </button>
+        )}
+        {canCancel && confirmCancel && (
+          <div className="agency-payment-cancel-confirmation">
+            <span>¿Cancelar este cobro?</span>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmCancel(false);
+                void onCancelPayment(payment.id);
+              }}
+              disabled={cancelPending}
+            >
+              {cancelPending ? "Cancelando..." : "Confirmar"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmCancel(false)}
+              disabled={cancelPending}
+            >
+              Volver
+            </button>
+          </div>
+        )}
+        {!canCancel && (
+          <span>{payment.status === "Pagado" ? "Pagado · protegido" : payment.status}</span>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function EmployeeView({
   agencies,
   payments,
+  paymentCount,
+  paymentOffset,
+  paymentPagePending,
+  paymentPageError,
+  onPaymentPageChange,
   selectedAgencyId,
   selectedAgencyName,
   agencyLogoUrl,
@@ -2966,6 +3189,11 @@ function EmployeeView({
 }: {
   agencies: Agency[];
   payments: Payment[];
+  paymentCount: number;
+  paymentOffset: number;
+  paymentPagePending: boolean;
+  paymentPageError: string;
+  onPaymentPageChange: (offset: number) => void;
   selectedAgencyId: string;
   selectedAgencyName: string;
   agencyLogoUrl: string | null;
@@ -3039,7 +3267,10 @@ function EmployeeView({
     message: string;
   } | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState("");
-  const recentPayments = payments.filter((payment) => payment.status !== "Cancelado");
+  const recentPayments =
+    section === "Cobros"
+      ? payments
+      : payments.filter((payment) => payment.status !== "Cancelado");
   const createdPhoneIsValid = createdPayment
     ? normalizeWhatsAppPhone(createdPayment.customerPhone) !== null
     : false;
@@ -3097,6 +3328,15 @@ function EmployeeView({
       <div className="page-heading employee-heading">
         <div><div className="eyebrow"><span className="eyebrow-dot" />{employeeAgencyName}</div><h1>Hola, {greetingName}</h1><p>Genera un link de cobro para tu próxima reserva.</p></div>
         <div className="employee-heading-actions">
+          {section === "Cobros" && (
+            <button
+              className="button-primary"
+              type="button"
+              onClick={() => document.getElementById("agency-payment-create-form")?.scrollIntoView({ behavior: "smooth" })}
+            >
+              <Icon name="plus" size={15} />Nuevo cobro
+            </button>
+          )}
           <div className="secure-label"><span className="secure-dot" />Espacio seguro</div>
           <button
             className="agency-config-button"
@@ -3256,7 +3496,7 @@ function EmployeeView({
         </section>
       )}
       <div className="employee-layout">
-        <section className="panel create-payment-panel">
+        <section className="panel create-payment-panel" id="agency-payment-create-form">
           <div className="create-payment-heading">
             <div className="form-title-icon"><Icon name="link" size={19} /></div>
             <div className="create-payment-heading-copy">
@@ -3527,10 +3767,15 @@ function EmployeeView({
         </Modal>
       )}
       <section className="panel employee-links">
-        <div className="panel-header"><div><h2>{section === "Cobros" ? "Mis links de cobro" : "Links recientes"} <span className="count-pill">{recentPayments.length}</span></h2><p>Consulta el estado de los links que has generado.</p></div><button className="filter-button" type="button"><Icon name="clock" size={14} />Más recientes</button></div>
+        <div className="panel-header"><div><h2>{section === "Cobros" ? "Mis cobros" : "Links recientes"} <span className="count-pill">{section === "Cobros" ? paymentCount : recentPayments.length}</span></h2><p>Consulta los enlaces de pago de tu agencia.</p></div><span className="filter-button"><Icon name="clock" size={14} />Más recientes</span></div>
         {cancelPaymentError && (
           <p className="data-load-error payment-cancel-error" role="alert">
             {cancelPaymentError}
+          </p>
+        )}
+        {paymentPageError && section === "Cobros" && (
+          <p className="data-load-error payment-cancel-error" role="alert">
+            No se pudieron cargar los cobros: {paymentPageError}
           </p>
         )}
         <div className="agency-table-wrap">
@@ -3547,7 +3792,7 @@ function EmployeeView({
                       <span>
                         <strong>{payment.tourist}</strong>
                         <small>{payment.reservation}</small>
-                        <small className="payment-link-preview">{payment.link}</small>
+                        <small className="payment-link-preview">{payment.link ?? `/pay/${payment.shortCode}`}</small>
                         {lastPaymentChannel && (
                           <small className="last-payment-channel">
                             Último canal: {paymentChannelNames[lastPaymentChannel.channel]} ·{" "}
@@ -3562,6 +3807,17 @@ function EmployeeView({
                   <td className="date-cell">{payment.date}</td>
                   <td>
                     <div className="message-actions">
+                      <button className="copy-message-button" type="button" onClick={() => onCopyLink(payment)}><Icon name="copy" size={14} />Copiar link</button>
+                      {(payment.link || payment.shortCode) && (
+                        <a
+                          className="whatsapp-send-button"
+                          href={payment.link ?? `/pay/${payment.shortCode}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Abrir link
+                        </a>
+                      )}
                       <button className="copy-message-button" type="button" onClick={() => onCopy(payment)}><Icon name="copy" size={14} />Copiar para WhatsApp</button>
                       {whatsappHref && (
                         <a
@@ -3576,8 +3832,8 @@ function EmployeeView({
                           Reenviar por WhatsApp
                         </a>
                       )}
-                      {payment.status === "Pagado" ? (
-                        <span className="payment-archive-protected">Pagado · protegido</span>
+                      {!["Pendiente", "Borrador", "Vencido"].includes(payment.status) ? (
+                        <span className="payment-archive-protected">{payment.status} · protegido</span>
                       ) : confirmCancelId === payment.id ? (
                         <span className="payment-cancel-confirmation" role="group" aria-label={`Confirmar cancelación de ${payment.reservation}`}>
                           <span>¿Cancelar?</span>
@@ -3619,9 +3875,37 @@ function EmployeeView({
             </tbody>
           </table>
         </div>
-        <div className="table-footer"><span>Monedas disponibles: <strong>USD, DOP y EUR (€)</strong></span><button className="text-link">Ver todos <Icon name="arrow" size={14} /></button></div>
+        {section === "Cobros" ? (
+          <div className="table-footer payment-admin-pagination">
+            <span>
+              {paymentCount
+                ? `Mostrando ${paymentOffset + 1}–${Math.min(paymentOffset + recentPayments.length, paymentCount)} de ${paymentCount}`
+                : "No hay cobros para esta agencia"}
+            </span>
+            <div>
+              <button
+                className="button-secondary"
+                type="button"
+                onClick={() => onPaymentPageChange(Math.max(0, paymentOffset - paymentManagementPageSize))}
+                disabled={paymentPagePending || paymentOffset === 0}
+              >
+                Anteriores
+              </button>
+              <button
+                className="button-secondary"
+                type="button"
+                onClick={() => onPaymentPageChange(paymentOffset + paymentManagementPageSize)}
+                disabled={paymentPagePending || paymentOffset + recentPayments.length >= paymentCount}
+              >
+                {paymentPagePending ? "Cargando..." : "Siguientes"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="table-footer"><span>Monedas disponibles: <strong>USD, DOP y EUR (€)</strong></span></div>
+        )}
       </section>
-      <p className="employee-footnote"><Icon name="check" size={14} />No tienes acceso a la configuración ni a los totales de la agencia.</p>
+      <p className="employee-footnote"><Icon name="check" size={14} />Los datos y el Resumen corresponden únicamente a tu agency_id.</p>
     </>
   );
 }

@@ -400,14 +400,13 @@ export default async function Home() {
     active: member.active,
   }));
   const currentProfile = teamRows.find((member) => member.id === access.user.id);
-  const profileAgencySetting = access.profile.agency_id
-    ? matrixAgencyRows.find((agency) => agency.id === access.profile.agency_id) ?? null
-    : null;
-  const profileAgencyConfigError = access.profile.agency_id && !profileAgencySetting
+  const profileAgencyConfigError =
+    access.profile.agency_id &&
+    !matrixAgencyRows.some((agency) => agency.id === access.profile.agency_id)
       ? "El perfil tiene una agencia asignada, pero no es visible en la consulta permitida por RLS."
       : access.profile.role === "matrix_admin" && !currentProfile
         ? "No se pudo leer agency_id del perfil autenticado bajo las políticas RLS."
-      : null;
+        : null;
 
   const initialAgencies: Agency[] = agencyRows.map((agency) => ({
     id: agency.id,
@@ -438,6 +437,9 @@ export default async function Home() {
     internalNotes: agency.internal_notes,
     payments: { tilopay: true, wetravel: false, binance: false },
   }));
+  const profileAgencySetting = access.profile.agency_id
+    ? initialAgencies.find((agency) => agency.id === access.profile.agency_id) ?? null
+    : null;
   const initialPayments: Payment[] = paymentRows.map((payment) => ({
     id: payment.id,
     shortCode: payment.short_code,
