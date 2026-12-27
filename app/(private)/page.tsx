@@ -1,8 +1,8 @@
 import { io } from "next/cache";
 import Dashboard from "@/app/components/dashboard";
 import {
-  getMatrixAdminAccess,
-  redirectForMatrixAdminAccess,
+  getProfileAccess,
+  redirectForProfileAccess,
 } from "@/lib/auth/matrix-admin";
 import { createClient } from "@/lib/supabase/server";
 import type {
@@ -185,17 +185,19 @@ function summarizePayments(
 
 async function loadMatrixPaymentRows(
   supabase: Awaited<ReturnType<typeof createClient>>,
+  agencyId: string | null,
 ): Promise<MatrixPaymentRow[]> {
   const pageSize = 1000;
   const rows: MatrixPaymentRow[] = [];
 
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await supabase
+    let query = supabase
       .from("payment_links")
       .select("agency_id, currency, amount, commission_amount, net_agency_amount, status")
       .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(offset, offset + pageSize - 1);
+      .order("id", { ascending: false });
+    if (agencyId !== null) query = query.eq("agency_id", agencyId);
+    const { data, error } = await query.range(offset, offset + pageSize - 1);
 
     if (error) {
       throw new Error(error.message);
@@ -232,10 +234,16 @@ function loadErrorMessage(error: unknown): string {
 
 export default async function Home() {
   await io();
-  const access = await getMatrixAdminAccess();
+  const access = await getProfileAccess();
 
   if (access.status !== "authorized") {
-    redirectForMatrixAdminAccess(access);
+    redirectForProfileAccess(access);
+  }
+  if (
+    access.profile.role !== "matrix_admin" &&
+    access.profile.agency_id === null
+  ) {
+    redirectForProfileAccess({ status: "forbidden" });
   }
 
   const loadErrors: string[] = [];
@@ -252,27 +260,31 @@ export default async function Home() {
   let matrixPaymentRows: MatrixPaymentRow[] = [];
   let teamRows: ProfileRow[] = [];
   let matrixAgencyRows: MatrixAgencySetting[] = [];
+  const agencyId =
+    access.profile.role === "matrix_admin" ? null : access.profile.agency_id;
 
   if (supabase) {
-    const [agencyResult, paymentResult] = await Promise.all([
-      Promise.resolve(
-        supabase
-          .from("agencies")
-          .select("id, name, slug, initials, brand_color, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes")
-          .order("name", { ascending: true }),
+    let agenciesQuery = supabase
+      .from("agencies")
+      .select("id, name, slug, initials, brand_color, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes")
+      .order("name", { ascending: true });
+    if (agencyId !== null) agenciesQuery = agenciesQuery.eq("id", agencyId);
+
+    let paymentsQuery = supabase
+      .from("payment_links")
+      .select(
+        "id, short_code, agency_id, customer_name, customer_phone, reservation_code, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link, currency, amount, status, whatsapp_message, created_at",
+        { count: "exact" },
       )
+      .order("created_at", { ascending: false })
+      .limit(50);
+    if (agencyId !== null) paymentsQuery = paymentsQuery.eq("agency_id", agencyId);
+
+    const [agencyResult, paymentResult] = await Promise.all([
+      Promise.resolve(agenciesQuery)
         .then((result) => ({ result, failure: null as unknown }))
         .catch((failure: unknown) => ({ result: null, failure })),
-      Promise.resolve(
-        supabase
-          .from("payment_links")
-          .select(
-            "id, short_code, agency_id, customer_name, customer_phone, reservation_code, market, wetravel_link, handypay_link, pagadito_link, binance_pay_link, currency, amount, status, whatsapp_message, created_at",
-            { count: "exact" },
-          )
-          .order("created_at", { ascending: false })
-          .limit(50),
-      )
+      Promise.resolve(paymentsQuery)
         .then((result) => ({ result, failure: null as unknown }))
         .catch((failure: unknown) => ({ result: null, failure })),
     ]);
@@ -303,28 +315,32 @@ export default async function Home() {
     }
 
     try {
-      matrixPaymentRows = await loadMatrixPaymentRows(supabase);
+      matrixPaymentRows = await loadMatrixPaymentRows(supabase, agencyId);
     } catch (error) {
       loadErrors.push(`Resumen: ${loadErrorMessage(error)}`);
     }
 
     const [teamResult, matrixAgencyResult] = await Promise.all([
-      Promise.resolve(
-        supabase
-          .from("profiles")
-          .select("id, agency_id, role, active, full_name, email")
-          .order("full_name", { ascending: true }),
-      )
-        .then((result) => ({ result, failure: null as unknown }))
-        .catch((failure: unknown) => ({ result: null, failure })),
-      Promise.resolve(
-        supabase
-          .from("agencies")
-          .select("id, name, commission_rate, active")
-          .order("name", { ascending: true }),
-      )
-        .then((result) => ({ result, failure: null as unknown }))
-        .catch((failure: unknown) => ({ result: null, failure })),
+      access.profile.role === "matrix_admin"
+        ? Promise.resolve(
+            supabase
+              .from("profiles")
+              .select("id, agency_id, role, active, full_name, email")
+              .order("full_name", { ascending: true }),
+          )
+            .then((result) => ({ result, failure: null as unknown }))
+            .catch((failure: unknown) => ({ result: null, failure }))
+        : Promise.resolve({ result: null, failure: null as unknown }),
+      access.profile.role === "matrix_admin"
+        ? Promise.resolve(
+            supabase
+              .from("agencies")
+              .select("id, name, commission_rate, active")
+              .order("name", { ascending: true }),
+          )
+            .then((result) => ({ result, failure: null as unknown }))
+            .catch((failure: unknown) => ({ result: null, failure }))
+        : Promise.resolve({ result: null, failure: null as unknown }),
     ]);
 
     if (teamResult.failure) {
@@ -346,6 +362,15 @@ export default async function Home() {
         commission_rate: number | string;
         active: boolean;
       }[]).map((agency) => ({
+        id: agency.id,
+        name: agency.name,
+        commission: Number(agency.commission_rate),
+        active: agency.active,
+      }));
+    }
+
+    if (access.profile.role !== "matrix_admin") {
+      matrixAgencyRows = agencyRows.map((agency) => ({
         id: agency.id,
         name: agency.name,
         commission: Number(agency.commission_rate),
@@ -375,13 +400,13 @@ export default async function Home() {
     active: member.active,
   }));
   const currentProfile = teamRows.find((member) => member.id === access.user.id);
-  const profileAgencySetting = currentProfile?.agency_id
-    ? matrixAgencyRows.find((agency) => agency.id === currentProfile.agency_id) ?? null
+  const profileAgencySetting = access.profile.agency_id
+    ? matrixAgencyRows.find((agency) => agency.id === access.profile.agency_id) ?? null
     : null;
-  const profileAgencyConfigError = !currentProfile
-    ? "No se pudo leer agency_id del perfil autenticado bajo las políticas RLS."
-    : currentProfile.agency_id && !profileAgencySetting
+  const profileAgencyConfigError = access.profile.agency_id && !profileAgencySetting
       ? "El perfil tiene una agencia asignada, pero no es visible en la consulta permitida por RLS."
+      : access.profile.role === "matrix_admin" && !currentProfile
+        ? "No se pudo leer agency_id del perfil autenticado bajo las políticas RLS."
       : null;
 
   const initialAgencies: Agency[] = agencyRows.map((agency) => ({
@@ -438,6 +463,14 @@ export default async function Home() {
 
   return (
     <Dashboard
+      userRole={
+        access.profile.role === "matrix_admin"
+          ? "admin"
+          : access.profile.role === "agency_owner"
+            ? "owner"
+            : "employee"
+      }
+      initialAgencyId={access.profile.agency_id}
       profile={{
         fullName: access.profile.full_name,
         email: access.profile.email ?? access.user.email,

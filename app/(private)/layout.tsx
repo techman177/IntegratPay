@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import { io } from "next/cache";
 import {
-  getMatrixAdminAccess,
-  redirectForMatrixAdminAccess,
+  getProfileAccess,
+  redirectForProfileAccess,
 } from "@/lib/auth/matrix-admin";
 
 export default function PrivateLayout({
@@ -18,10 +18,10 @@ export default function PrivateLayout({
 
 async function ValidateAccess({ children }: Readonly<{ children: ReactNode }>) {
   await io();
-  const access = await getMatrixAdminAccess();
+  const access = await getProfileAccess();
 
   if (access.status !== "authorized") {
-    redirectForMatrixAdminAccess(access);
+    redirectForProfileAccess(access);
   }
 
   return children;

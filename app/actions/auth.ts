@@ -5,7 +5,7 @@ import {
   classifySupabaseFailure,
   logAuthDiagnostic,
 } from "@/lib/auth/diagnostics";
-import { checkMatrixAdminProfile } from "@/lib/auth/matrix-admin";
+import { checkAuthenticatedProfile } from "@/lib/auth/matrix-admin";
 import {
   SupabaseConfigurationError,
 } from "@/lib/supabase/config";
@@ -122,7 +122,7 @@ export async function authenticate(
     };
   }
 
-  const profileCheck = await checkMatrixAdminProfile(
+  const profileCheck = await checkAuthenticatedProfile(
     supabase,
     userResult.data.user.id,
   );
@@ -136,7 +136,7 @@ export async function authenticate(
         "No se encontró un perfil visible en public.profiles. Verifica que exista una fila con tu id, active = true y que RLS permita leerla.";
     } else if (profileCheck.status === "forbidden") {
       message =
-        "Tu perfil no tiene el rol matrix_admin activo. Pide al administrador revisar public.profiles.";
+        "Tu perfil no tiene un rol de acceso activo (matrix_admin, agency_owner o agency_employee). Pide al administrador revisar public.profiles.";
     } else if (profileCheck.reason === "rls") {
       message =
         "RLS bloqueó la lectura de tu perfil. Revisa la política SELECT de public.profiles para auth.uid() = id y active = true.";

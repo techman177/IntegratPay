@@ -7,7 +7,10 @@ import {
   formatCurrencyAmount,
 } from "@/lib/payments/money";
 import { isValidPaymentHttpsLink } from "@/lib/payments/methods";
-import { getMatrixAdminAccess } from "@/lib/auth/matrix-admin";
+import {
+  getMatrixAdminAccess,
+  getProfileAccess,
+} from "@/lib/auth/matrix-admin";
 import { createClient } from "@/lib/supabase/server";
 import type { PaymentMarket } from "@/lib/demo-data";
 import {
@@ -354,20 +357,29 @@ export async function createPaymentLinkAction(
     return { ok: false, error: failureMessage(error) };
   }
 
-  let authResult;
+  let access;
   try {
-    authResult = await supabase.auth.getUser();
+    access = await getProfileAccess();
   } catch (error) {
     return { ok: false, error: failureMessage(error) };
   }
-  if (authResult.error) {
-    if (authResult.error.name === "AuthSessionMissingError") {
-      return { ok: false, error: sessionExpiredMessage };
-    }
-    return { ok: false, error: authResult.error.message };
+  if (access.status !== "authorized") {
+    return {
+      ok: false,
+      error:
+        access.status === "forbidden"
+          ? "Tu perfil no tiene permiso para crear cobros."
+          : sessionExpiredMessage,
+    };
   }
-  if (!authResult.data.user) {
-    return { ok: false, error: sessionExpiredMessage };
+  if (
+    access.profile.role !== "matrix_admin" &&
+    access.profile.agency_id !== agencyId
+  ) {
+    return {
+      ok: false,
+      error: "No tienes permiso para crear cobros para esta agencia.",
+    };
   }
 
   let agencyResult;
@@ -440,7 +452,7 @@ export async function createPaymentLinkAction(
         .insert({
           short_code: shortCode,
           agency_id: agencyId,
-          created_by: authResult.data.user.id,
+          created_by: access.user.id,
           customer_name: customerName,
           customer_phone: customerPhone,
           customer_email: customerEmail,
@@ -714,31 +726,33 @@ export async function cancelPaymentLinkAction(
     return { ok: false, error: failureMessage(error) };
   }
 
-  let authResult;
+  let access;
   try {
-    authResult = await supabase.auth.getUser();
+    access = await getProfileAccess();
   } catch (error) {
     return { ok: false, error: failureMessage(error) };
   }
-  if (authResult.error) {
-    if (authResult.error.name === "AuthSessionMissingError") {
-      return { ok: false, error: sessionExpiredMessage };
-    }
-    return { ok: false, error: authResult.error.message };
-  }
-  if (!authResult.data.user) {
-    return { ok: false, error: sessionExpiredMessage };
+  if (access.status !== "authorized") {
+    return {
+      ok: false,
+      error:
+        access.status === "forbidden"
+          ? "Tu perfil no tiene permiso para cancelar cobros."
+          : sessionExpiredMessage,
+    };
   }
 
   let result;
   try {
-    result = await supabase
+    let query = supabase
       .from("payment_links")
       .update({ status: "cancelled" })
       .eq("id", id)
-      .neq("status", "paid")
-      .select("id, status")
-      .maybeSingle();
+      .neq("status", "paid");
+    if (access.profile.role !== "matrix_admin") {
+      query = query.eq("agency_id", access.profile.agency_id);
+    }
+    result = await query.select("id, status").maybeSingle();
   } catch (error) {
     return { ok: false, error: failureMessage(error) };
   }
@@ -758,11 +772,14 @@ export async function cancelPaymentLinkAction(
   if (!result.data) {
     let currentStatus;
     try {
-      currentStatus = await supabase
+      let query = supabase
         .from("payment_links")
         .select("status")
-        .eq("id", id)
-        .maybeSingle();
+        .eq("id", id);
+      if (access.profile.role !== "matrix_admin") {
+        query = query.eq("agency_id", access.profile.agency_id);
+      }
+      currentStatus = await query.maybeSingle();
     } catch (error) {
       return { ok: false, error: failureMessage(error) };
     }

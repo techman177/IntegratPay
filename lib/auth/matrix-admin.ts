@@ -13,8 +13,11 @@ import { createClient } from "@/lib/supabase/server";
 
 type ServerSupabaseClient = SupabaseClient;
 
+type ProfileRole = "matrix_admin" | "agency_owner" | "agency_employee";
+
 type MatrixAdminProfile = {
-  role: string;
+  role: ProfileRole;
+  agency_id: string | null;
   active: boolean;
   full_name: string | null;
   email: string | null;
@@ -30,7 +33,7 @@ type ProfileCheck =
       code: string | null;
     };
 
-export type MatrixAdminAccess =
+export type ProfileAccess =
   | { status: "unauthenticated" }
   | { status: "configuration-error" }
   | {
@@ -50,8 +53,23 @@ export type MatrixAdminAccess =
       profile: MatrixAdminProfile;
     };
 
-export function redirectForMatrixAdminAccess(
-  access: Exclude<MatrixAdminAccess, { status: "authorized" }>,
+type AuthorizedProfileAccess = Extract<
+  ProfileAccess,
+  { status: "authorized" }
+>;
+
+export type MatrixAdminAccess =
+  | Exclude<ProfileAccess, { status: "authorized" }>
+  | {
+      status: "authorized";
+      user: AuthorizedProfileAccess["user"];
+      profile: AuthorizedProfileAccess["profile"] & {
+        role: "matrix_admin";
+      };
+    };
+
+export function redirectForProfileAccess(
+  access: Exclude<ProfileAccess, { status: "authorized" }>,
 ): never {
   if (access.status === "unauthenticated") {
     redirect("/login");
@@ -96,7 +114,7 @@ export function redirectForMatrixAdminAccess(
   redirect("/login?error=session");
 }
 
-export async function checkMatrixAdminProfile(
+export async function checkAuthenticatedProfile(
   supabase: ServerSupabaseClient,
   userId: string,
 ): Promise<ProfileCheck> {
@@ -106,7 +124,7 @@ export async function checkMatrixAdminProfile(
   try {
     const result = await supabase
       .from("profiles")
-      .select("role, active, full_name, email")
+      .select("role, agency_id, active, full_name, email")
       .eq("id", userId)
       .maybeSingle();
     profile = result.data;
@@ -135,7 +153,12 @@ export async function checkMatrixAdminProfile(
     return { status: "profile-unavailable" };
   }
 
-  if (!profile.active || profile.role !== "matrix_admin") {
+  const isMatrixAdmin = profile.role === "matrix_admin" && profile.agency_id === null;
+  const isAgencyUser =
+    (profile.role === "agency_owner" || profile.role === "agency_employee") &&
+    typeof profile.agency_id === "string" &&
+    profile.agency_id.length > 0;
+  if (!profile.active || (!isMatrixAdmin && !isAgencyUser)) {
     return { status: "forbidden" };
   }
 
@@ -145,8 +168,8 @@ export async function checkMatrixAdminProfile(
   };
 }
 
-export const getMatrixAdminAccess = cache(
-  async (): Promise<MatrixAdminAccess> => {
+export const getProfileAccess = cache(
+  async (): Promise<ProfileAccess> => {
     let supabase: ServerSupabaseClient;
     try {
       supabase = await createClient();
@@ -186,7 +209,7 @@ export const getMatrixAdminAccess = cache(
       return { status: "unauthenticated" };
     }
 
-    const profileCheck = await checkMatrixAdminProfile(supabase, user.id);
+    const profileCheck = await checkAuthenticatedProfile(supabase, user.id);
     if (profileCheck.status !== "authorized") {
       return profileCheck;
     }
@@ -195,6 +218,20 @@ export const getMatrixAdminAccess = cache(
       status: "authorized",
       user: { id: user.id, email: user.email ?? null },
       profile: profileCheck.profile,
+    };
+  },
+);
+
+export const getMatrixAdminAccess = cache(
+  async (): Promise<MatrixAdminAccess> => {
+    const access = await getProfileAccess();
+    if (access.status !== "authorized") return access;
+    if (access.profile.role !== "matrix_admin") {
+      return { status: "forbidden" };
+    }
+    return {
+      ...access,
+      profile: { ...access.profile, role: "matrix_admin" },
     };
   },
 );

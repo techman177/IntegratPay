@@ -419,17 +419,15 @@ function buildSmsHref(phone: string | null, message: string): string | null {
   return `sms:${phone}?body=${encodeURIComponent(message)}`;
 }
 
-function formatCurrencyTotals(
-  payments: Payment[],
-  getAmount: (payment: Payment) => number,
+function formatSummaryTotals(
+  summary: MatrixSummary,
+  field: "paidAmount" | "pendingAmount",
 ): string {
-  const totals: Record<PaymentCurrency, number> = { USD: 0, DOP: 0, EUR: 0 };
-  payments.forEach((payment) => {
-    totals[payment.currency ?? "USD"] += getAmount(payment);
-  });
-  const values = (Object.keys(totals) as PaymentCurrency[])
-    .filter((currency) => totals[currency] !== 0)
-    .map((currency) => formatPaymentCurrency(totals[currency], currency));
+  const values = (["USD", "DOP", "EUR"] as PaymentCurrency[])
+    .filter((currency) => summary.currencies[currency][field] !== 0)
+    .map((currency) =>
+      formatPaymentCurrency(summary.currencies[currency][field], currency),
+    );
   return values.length ? values.join(" · ") : formatPaymentCurrency(0, "USD");
 }
 
@@ -784,6 +782,8 @@ function AgencyCreationForm({
 }
 
 export default function Dashboard({
+  userRole,
+  initialAgencyId,
   profile,
   initialAgencies,
   initialPayments,
@@ -795,6 +795,8 @@ export default function Dashboard({
   teamAccessError,
   loadError,
 }: {
+  userRole: Role;
+  initialAgencyId: string | null;
   profile: { fullName: string | null; email: string | null };
   initialAgencies: Agency[];
   initialPayments: Payment[];
@@ -806,7 +808,7 @@ export default function Dashboard({
   teamAccessError: string | null;
   loadError: string | null;
 }) {
-  const [role, setRole] = useState<Role>("admin");
+  const role = userRole;
   const [agencies, setAgencies] = useState(initialAgencies);
   const [payments, setPayments] = useState(initialPayments);
   const [teamMembersState, setTeamMembersState] = useState(teamMembers);
@@ -844,7 +846,7 @@ export default function Dashboard({
   const [agencyActionError, setAgencyActionError] = useState("");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
-  const [workspaceId, setWorkspaceId] = useState("matrix");
+  const [workspaceId, setWorkspaceId] = useState(initialAgencyId ?? "matrix");
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -865,7 +867,7 @@ export default function Dashboard({
   const [memberAgencyId, setMemberAgencyId] = useState("");
   const [memberActive, setMemberActive] = useState(true);
   const [selectedAgencyId, setSelectedAgencyId] = useState(
-    initialAgencies.find((agency) => agency.active)?.id ?? "",
+    initialAgencyId ?? initialAgencies.find((agency) => agency.active)?.id ?? "",
   );
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -1001,15 +1003,10 @@ export default function Dashboard({
   const unreadNotificationCount = notifications.filter(
     (item) => !notificationReadIds.includes(item.id),
   ).length;
-  const paidPayments = payments.filter((payment) => payment.status === "Pagado");
-  const pendingPayments = payments.filter((payment) => payment.status === "Pendiente");
-  const paidVolume = formatCurrencyTotals(paidPayments, (payment) => payment.amount);
-  const pendingVolume = formatCurrencyTotals(
-    pendingPayments,
-    (payment) => payment.amount,
-  );
   const administratorName =
-    profile.fullName?.trim() || profile.email || "Administrador Matriz";
+    profile.fullName?.trim() ||
+    profile.email ||
+    (role === "admin" ? "Administrador Matriz" : "Usuario de agencia");
   const administratorInitials = profile.fullName?.trim()
     ? profile.fullName
         .trim()
@@ -1646,6 +1643,7 @@ export default function Dashboard({
   }
 
   const isEmployee = role === "employee";
+  const isMatrixAdmin = role === "admin";
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1657,9 +1655,12 @@ export default function Dashboard({
           <button
             className="workspace-switch"
             type="button"
-            aria-expanded={workspaceMenuOpen}
-            aria-haspopup="menu"
-            onClick={() => setWorkspaceMenuOpen((open) => !open)}
+            disabled={!isMatrixAdmin}
+            aria-expanded={isMatrixAdmin && workspaceMenuOpen}
+            aria-haspopup={isMatrixAdmin ? "menu" : undefined}
+            onClick={() => {
+              if (isMatrixAdmin) setWorkspaceMenuOpen((open) => !open);
+            }}
           >
             {workspaceId === "matrix" ? (
               <WorkspaceAvatar imageUrl={logoUrls.workspace} />
@@ -1672,9 +1673,9 @@ export default function Dashboard({
               />
             )}
             <span><strong>{workspaceId === "matrix" ? "IntegratCore" : agencyName}</strong><small>{workspaceId === "matrix" ? "Matriz" : "Agencia"}</small></span>
-            <Icon name="chevron" size={15} />
+            {isMatrixAdmin && <Icon name="chevron" size={15} />}
           </button>
-          {workspaceMenuOpen && (
+          {isMatrixAdmin && workspaceMenuOpen && (
             <div className="workspace-menu" role="menu" aria-label="Espacios de trabajo">
               <button type="button" role="menuitemradio" aria-checked={workspaceId === "matrix"} onClick={() => selectWorkspace("matrix")}>
                 <WorkspaceAvatar imageUrl={logoUrls.workspace} />
@@ -1701,7 +1702,7 @@ export default function Dashboard({
           ) : (
             <button className={`nav-item ${activeSection === "Cobros" ? "nav-active" : ""}`} onClick={() => setActiveSection("Cobros")}><Icon name="receipt" /><span>Mis cobros</span></button>
           )}
-          {role !== "employee" && <button className={`nav-item ${activeSection === "Equipo" ? "nav-active" : ""}`} onClick={() => setActiveSection("Equipo")}><Icon name="users" /><span>Equipo</span></button>}
+          {role === "admin" && <button className={`nav-item ${activeSection === "Equipo" ? "nav-active" : ""}`} onClick={() => setActiveSection("Equipo")}><Icon name="users" /><span>Equipo</span></button>}
           {!isEmployee && <button className={`nav-item ${activeSection === "Configuración" ? "nav-active" : ""}`} onClick={() => setActiveSection("Configuración")}><Icon name="settings" /><span>Configuración</span></button>}
         </nav>
         <div className="sidebar-bottom">
@@ -1718,17 +1719,6 @@ export default function Dashboard({
         <header className="topbar">
           <div className="breadcrumb"><span>IntegratPay</span><Icon name="chevron" size={14} /><strong>{role === "admin" && workspaceId === "matrix" ? "Administración" : agencyName}</strong></div>
           <div className="topbar-actions">
-            {process.env.NODE_ENV === "development" && (
-              <div className="role-picker">
-                <span>Vista de prueba</span>
-                <select aria-label="Cambiar vista de rol" value={role} onChange={(event) => { const nextRole = event.target.value as Role; setRole(nextRole); setActiveSection("Resumen"); if (nextRole !== "admin") { const previewAgency = currentAgency ?? agencies.find((agency) => agency.active); if (previewAgency) setWorkspaceId(previewAgency.id); } }}>
-                  <option value="admin">Administrador Matriz</option>
-                  <option value="owner">Dueño de Agencia</option>
-                  <option value="employee">Empleado de Agencia</option>
-                </select>
-                <Icon name="chevron" size={14} />
-              </div>
-            )}
             <div className="popover-anchor">
               <button
                 className="icon-button notification-button"
@@ -1862,80 +1852,87 @@ export default function Dashboard({
               agencyName={agencyName}
               agencyColor={agencyColor}
               payments={payments}
-              paidVolume={paidVolume}
-              pendingVolume={pendingVolume}
+              summary={matrixSummary}
               profileAgencySetting={profileAgencySetting}
               profileAgencyConfigError={profileAgencyConfigError}
               agencyLogoUrl={logoUrls[profileAgencySetting?.id ?? ""] ?? null}
               section={activeSection}
             />
           ) : (
-            <EmployeeView
-              agencies={selectableAgencies}
-              payments={payments}
-              selectedAgencyId={selectedAgencyId}
-              selectedAgencyName={
-                selectableAgencies.find(
-                  (agency) => agency.id === selectedAgencyId,
-                )?.name ?? ""
-              }
-              agencyLogoUrl={logoUrls[selectedAgencyId] ?? null}
-              agencyLogoError={logoError}
-              onSaveAgencyLogo={(value) =>
-                selectedAgencyId
-                  ? saveBrandLogo(selectedAgencyId, value)
-                  : false
-              }
-              setSelectedAgencyId={setSelectedAgencyId}
-              customerName={customerName}
-              setCustomerName={setCustomerName}
-              customerPhone={customerPhone}
-              setCustomerPhone={setCustomerPhone}
-              customerEmail={customerEmail}
-              setCustomerEmail={setCustomerEmail}
-              description={description}
-              setDescription={setDescription}
-              reservationNote={reservationNote}
-              setReservationNote={setReservationNote}
-              messageLanguage={messageLanguage}
-              setMessageLanguage={setMessageLanguage}
-              currency={currency}
-              setCurrency={setCurrency}
-              market={market}
-              setMarket={setMarket}
-              weTravelLink={weTravelLink}
-              setWeTravelLink={setWeTravelLink}
-              handyPayLink={handyPayLink}
-              setHandyPayLink={setHandyPayLink}
-              pagaditoLink={pagaditoLink}
-              setPagaditoLink={setPagaditoLink}
-              binancePayLink={binancePayLink}
-              setBinancePayLink={setBinancePayLink}
-              amount={amount}
-              setAmount={setAmount}
-              expiresAt={expiresAt}
-              setExpiresAt={setExpiresAt}
-              initialStatus={initialStatus}
-              setInitialStatus={setInitialStatus}
-              paymentPending={paymentPending}
-              paymentError={paymentError}
-              createdPayment={createdPayment}
-              createdPaymentContact={createdPaymentContact}
-              whatsAppMessageDraft={whatsAppMessageDraft}
-              setWhatsAppMessageDraft={setWhatsAppMessageDraft}
-              whatsAppFeedback={whatsAppFeedback}
-              lastPaymentChannels={lastPaymentChannels}
-              onRecordPaymentChannel={recordPaymentChannel}
-              cancelPaymentPendingId={cancelPaymentPendingId}
-              cancelPaymentError={cancelPaymentError}
-              onCancelPayment={cancelPayment}
-              appBaseUrl={appBaseUrl}
-              onCreate={createPayment}
-              onCopy={copyWhatsApp}
-              onCopyLink={copyPublicLink}
-              onResendWhatsApp={resendWhatsApp}
-              section={activeSection}
-            />
+            activeSection === "Resumen" ? (
+              <AgencySummaryView
+                agencyName={agencyName}
+                summary={matrixSummary}
+                recentPayments={payments}
+              />
+            ) : (
+              <EmployeeView
+                agencies={selectableAgencies}
+                payments={payments}
+                selectedAgencyId={selectedAgencyId}
+                selectedAgencyName={
+                  selectableAgencies.find(
+                    (agency) => agency.id === selectedAgencyId,
+                  )?.name ?? ""
+                }
+                agencyLogoUrl={logoUrls[selectedAgencyId] ?? null}
+                agencyLogoError={logoError}
+                onSaveAgencyLogo={(value) =>
+                  selectedAgencyId
+                    ? saveBrandLogo(selectedAgencyId, value)
+                    : false
+                }
+                setSelectedAgencyId={setSelectedAgencyId}
+                customerName={customerName}
+                setCustomerName={setCustomerName}
+                customerPhone={customerPhone}
+                setCustomerPhone={setCustomerPhone}
+                customerEmail={customerEmail}
+                setCustomerEmail={setCustomerEmail}
+                description={description}
+                setDescription={setDescription}
+                reservationNote={reservationNote}
+                setReservationNote={setReservationNote}
+                messageLanguage={messageLanguage}
+                setMessageLanguage={setMessageLanguage}
+                currency={currency}
+                setCurrency={setCurrency}
+                market={market}
+                setMarket={setMarket}
+                weTravelLink={weTravelLink}
+                setWeTravelLink={setWeTravelLink}
+                handyPayLink={handyPayLink}
+                setHandyPayLink={setHandyPayLink}
+                pagaditoLink={pagaditoLink}
+                setPagaditoLink={setPagaditoLink}
+                binancePayLink={binancePayLink}
+                setBinancePayLink={setBinancePayLink}
+                amount={amount}
+                setAmount={setAmount}
+                expiresAt={expiresAt}
+                setExpiresAt={setExpiresAt}
+                initialStatus={initialStatus}
+                setInitialStatus={setInitialStatus}
+                paymentPending={paymentPending}
+                paymentError={paymentError}
+                createdPayment={createdPayment}
+                createdPaymentContact={createdPaymentContact}
+                whatsAppMessageDraft={whatsAppMessageDraft}
+                setWhatsAppMessageDraft={setWhatsAppMessageDraft}
+                whatsAppFeedback={whatsAppFeedback}
+                lastPaymentChannels={lastPaymentChannels}
+                onRecordPaymentChannel={recordPaymentChannel}
+                cancelPaymentPendingId={cancelPaymentPendingId}
+                cancelPaymentError={cancelPaymentError}
+                onCancelPayment={cancelPayment}
+                appBaseUrl={appBaseUrl}
+                onCreate={createPayment}
+                onCopy={copyWhatsApp}
+                onCopyLink={copyPublicLink}
+                onResendWhatsApp={resendWhatsApp}
+                section={activeSection}
+              />
+            )
           )}
         </div>
       </main>
@@ -2788,8 +2785,7 @@ function OwnerView({
   agencyColor,
   agencyLogoUrl,
   payments,
-  paidVolume,
-  pendingVolume,
+  summary,
   profileAgencySetting,
   profileAgencyConfigError,
   section,
@@ -2798,8 +2794,7 @@ function OwnerView({
   agencyColor: string;
   agencyLogoUrl: string | null;
   payments: Payment[];
-  paidVolume: string;
-  pendingVolume: string;
+  summary: MatrixSummary;
   profileAgencySetting: MatrixAgencySetting | null;
   profileAgencyConfigError: string | null;
   section: string;
@@ -2820,9 +2815,9 @@ function OwnerView({
         <button className="button-secondary" type="button" onClick={() => window.print()}><Icon name="arrow" size={15} />Descargar resumen</button>
       </div>
       <div className="stats-grid stats-three owner-stats">
-        <StatCard label="Cobros recibidos" value={paidVolume} note="Por moneda · enlaces pagados" icon="arrow" />
-        <StatCard label="Reservas pagadas" value={String(payments.filter((payment) => payment.status === "Pagado").length)} note="De este periodo" icon="receipt" tone="lavender" />
-        <StatCard label="Pendiente de pago" value={pendingVolume} note="Por moneda · enlaces pendientes" icon="clock" tone="peach" />
+        <StatCard label="Cobros recibidos" value={formatSummaryTotals(summary, "paidAmount")} note="Por moneda · enlaces pagados" icon="arrow" />
+        <StatCard label="Reservas pagadas" value={String(summary.paidCount)} note="Todos los enlaces de tu agencia" icon="receipt" tone="lavender" />
+        <StatCard label="Pendiente de pago" value={formatSummaryTotals(summary, "pendingAmount")} note="Por moneda · enlaces pendientes" icon="clock" tone="peach" />
       </div>
       <div className="owner-grid">
         <section className="panel brand-panel">
@@ -2843,6 +2838,51 @@ function OwnerView({
       <section className="panel owner-transactions">
         <div className="panel-header"><div><h2>{section === "Cobros" ? "Todos los cobros" : "Cobros recientes"}</h2><p>Consulta el estado de tus links de pago y reservas.</p></div><button className="text-link" type="button">Ver todos <Icon name="arrow" size={14} /></button></div>
         <PaymentTable payments={payments.slice(0, 4)} showDate />
+      </section>
+    </>
+  );
+}
+
+function AgencySummaryView({
+  agencyName,
+  summary,
+  recentPayments,
+}: {
+  agencyName: string;
+  summary: MatrixSummary;
+  recentPayments: Payment[];
+}) {
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow"><span className="eyebrow-dot" />ESPACIO DE AGENCIA</div><h1>Resumen · {agencyName}</h1><p>Actividad de tu agencia, calculada solo con sus enlaces de pago.</p></div>
+      </div>
+      <div className="stats-grid stats-four">
+        <StatCard label="Links" value={String(summary.linkCount)} note="Todos los estados" icon="link" tone="lavender" />
+        <StatCard label="Pendientes" value={String(summary.pendingCount)} note="Links por cobrar" icon="clock" tone="peach" />
+        <StatCard label="Pagados" value={String(summary.paidCount)} note="Links cobrados" icon="check" />
+        <StatCard label="Agencia" value={String(summary.agencyCount)} note="Espacio asignado a tu perfil" icon="building" />
+      </div>
+      <section className="currency-summary-grid" aria-label="Totales de tu agencia separados por moneda">
+        {(["USD", "DOP", "EUR"] as PaymentCurrency[]).map((currency) => {
+          const totals = summary.currencies[currency];
+          return (
+            <article className="panel currency-summary-card" key={currency}>
+              <div className="currency-summary-heading">
+                <h2>{currency}{currency === "EUR" ? " · €" : currency === "USD" ? " · US$" : " · RD$"}</h2>
+                <span>Resumen de tu agencia</span>
+              </div>
+              <dl>
+                <div><dt>Pendiente ({totals.pendingCount})</dt><dd>{formatPaymentCurrency(totals.pendingAmount, currency)}</dd></div>
+                <div><dt>Pagado ({totals.paidCount})</dt><dd>{formatPaymentCurrency(totals.paidAmount, currency)}</dd></div>
+              </dl>
+            </article>
+          );
+        })}
+      </section>
+      <section className="panel owner-transactions">
+        <div className="panel-header"><div><h2>Actividad reciente</h2><p>Últimos enlaces de pago de tu agencia.</p></div></div>
+        <PaymentTable payments={recentPayments.slice(0, 6)} showDate />
       </section>
     </>
   );

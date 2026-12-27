@@ -13,7 +13,7 @@ type LoginPageProps = {
 const accessMessages: Record<string, string> = {
   profile:
     "No se encontró un perfil visible en public.profiles. Verifica que exista una fila con tu id, active = true y que RLS permita leerla.",
-  role: "Tu cuenta no tiene permiso de administrador matriz o está inactiva. Contacta al administrador de IntegratCore.",
+  role: "Tu cuenta no tiene un rol de acceso activo o está inactiva. Contacta al administrador de IntegratCore.",
   config:
     "La configuración de Supabase no es válida. NEXT_PUBLIC_SUPABASE_URL debe ser la URL API https://<proyecto>.supabase.co, no la dirección del Dashboard; revisa también la clave pública.",
   network:
