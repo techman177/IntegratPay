@@ -240,6 +240,7 @@ async function PublicPaymentContent({ params }: PublicPaymentPageProps) {
         <PublicPaymentCheckout
           methods={paymentMethods}
           canPay={record.status === "pending"}
+          amount={record.amount.toFixed(2)}
         />
         <p className="public-payment-footer">Pagos seguros con IntegratPay</p>
       </article>

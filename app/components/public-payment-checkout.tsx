@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { PublicPaymentMethod } from "@/lib/payments/methods";
+import WesternUnionCard from "@/components/WesternUnionCard";
 
 type PolicyLanguage = "es" | "en" | "it";
 
@@ -70,9 +71,11 @@ const policyText: Record<
 export default function PublicPaymentCheckout({
   methods,
   canPay,
+  amount,
 }: {
   methods: PublicPaymentMethod[];
   canPay: boolean;
+  amount: string;
 }) {
   const [language, setLanguage] = useState<PolicyLanguage>("es");
   const [accepted, setAccepted] = useState(false);
@@ -127,6 +130,15 @@ export default function PublicPaymentCheckout({
           <p className="public-payment-state">{copy.unavailable}</p>
         ) : (
           <>
+            {!cardMethod && (
+              <WesternUnionCard
+                recipientName="Hansel Gernan Reyes de los Santos"
+                country="República Dominicana"
+                city="Santo Domingo Este"
+                phone="829-905-0903"
+                amount={amount}
+              />
+            )}
             {!accepted && (
               <p className="public-payment-accept-required" role="status">
                 {copy.acceptToPay}

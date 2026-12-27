@@ -117,6 +117,14 @@ export function buildPaymentWhatsAppMessage({
     `*${copy.reference}:* ${safeReference}`,
   ];
   if (safeNote) lines.push("", `${copy.note}: ${safeNote}`);
-  lines.push("", copy.pay, paymentUrl.trim(), "", copy.closing);
+  lines.push(
+    "",
+    copy.pay,
+    paymentUrl.trim(),
+    "",
+    copy.closing,
+    "",
+    "Los datos exactos para enviar por Western Union aparecen dentro del enlace.",
+  );
   return lines.join("\n");
 }
