@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  useEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   useState,
   type FormEvent,
@@ -12,8 +14,10 @@ import AgencyLogo from "@/app/components/agency-logo";
 import {
   createAgencyAction,
   deleteOrArchiveAgencyAction,
+  uploadAgencyLogoAction,
   updateAgencyAction,
   type AgencyActionData,
+  type UploadAgencyLogoResult,
 } from "@/app/actions/agencies";
 import {
   cancelPaymentLinkAction,
@@ -583,6 +587,7 @@ function dashboardAgencyFromRecord(
     slug: record.slug,
     initials: record.initials,
     color: record.brand_color,
+    logoUrl: previous?.logoUrl ?? null,
     active: record.active,
     commission: Number(record.commission_rate),
     volume: previous?.volume ?? 0,
@@ -985,6 +990,10 @@ export default function Dashboard({
   );
   const selectableAgencies = agencies.filter((agency) => agency.active);
   const currentAgency = agencies.find((agency) => agency.id === workspaceId) ?? null;
+  const currentProfileAgencySetting = profileAgencySetting
+    ? agencies.find((agency) => agency.id === profileAgencySetting.id) ??
+      profileAgencySetting
+    : null;
   const agencyName = currentAgency?.name ?? "Espacio de agencia";
   const agencyColor = currentAgency?.color ?? "#0e9f83";
   const notifications = useMemo<DashboardNotification[]>(
@@ -1462,6 +1471,37 @@ export default function Dashboard({
     }
   }
 
+  async function uploadAgencyLogo(
+    agencyId: string,
+    file: File,
+  ): Promise<UploadAgencyLogoResult> {
+    const formData = new FormData();
+    formData.set("agencyId", agencyId);
+    formData.set("file", file);
+
+    try {
+      const result = await uploadAgencyLogoAction(formData);
+      if (!result.ok) return result;
+      setAgencies((current) =>
+        current.map((agency) =>
+          agency.id === result.agencyId
+            ? { ...agency, logoUrl: result.logoUrl }
+            : agency,
+        ),
+      );
+      showNotice("Logotipo de agencia actualizado");
+      return result;
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "No se pudo subir el logotipo de la agencia.",
+      };
+    }
+  }
+
   function persistReadNotifications(readIds: string[]) {
     try {
       window.localStorage.setItem(
@@ -1696,7 +1736,7 @@ export default function Dashboard({
                 initials={currentAgency?.initials ?? "AG"}
                 color={agencyColor}
                 size="small"
-                imageUrl={logoUrls[workspaceId]}
+                imageUrl={currentAgency?.logoUrl ?? logoUrls[workspaceId]}
               />
             )}
             <span><strong>{workspaceId === "matrix" ? "IntegratCore" : agencyName}</strong><small>{workspaceId === "matrix" ? "Matriz" : "Agencia"}</small></span>
@@ -1710,7 +1750,7 @@ export default function Dashboard({
               </button>
               {agencies.filter((agency) => agency.active).map((agency) => (
                 <button type="button" role="menuitemradio" aria-checked={workspaceId === agency.id} key={agency.id} onClick={() => selectWorkspace(agency.id)}>
-                  <Avatar initials={agency.initials} color={agency.color} size="small" imageUrl={logoUrls[agency.id]} />
+                  <Avatar initials={agency.initials} color={agency.color} size="small" imageUrl={agency.logoUrl ?? logoUrls[agency.id]} />
                   <span><strong>{agency.name}</strong><small>Agencia</small></span>
                 </button>
               ))}
@@ -1864,6 +1904,7 @@ export default function Dashboard({
               logoUrls={logoUrls}
               logoError={visibleLogoError}
               onSaveBrandLogo={saveBrandLogo}
+              onUploadAgencyLogo={uploadAgencyLogo}
               onInviteMember={() => {
                 setTeamDialogOpen(true);
                 setTeamActionError("");
@@ -1881,9 +1922,14 @@ export default function Dashboard({
               profileFullName={profile.fullName}
               payments={payments}
               summary={agencySummary}
-              profileAgencySetting={profileAgencySetting}
+              profileAgencySetting={currentProfileAgencySetting}
               profileAgencyConfigError={profileAgencyConfigError}
-              agencyLogoUrl={logoUrls[profileAgencySetting?.id ?? ""] ?? null}
+              agencyLogoUrl={
+                currentProfileAgencySetting?.logoUrl ??
+                logoUrls[currentProfileAgencySetting?.id ?? ""] ??
+                null
+              }
+              onUploadAgencyLogo={uploadAgencyLogo}
               onCopyLink={copyPublicLink}
               onCancelPayment={cancelPayment}
               cancelPendingId={cancelPaymentPendingId}
@@ -1916,13 +1962,14 @@ export default function Dashboard({
                     (agency) => agency.id === selectedAgencyId,
                   )?.name ?? ""
                 }
-                agencyLogoUrl={logoUrls[selectedAgencyId] ?? null}
-                agencyLogoError={logoError}
-                onSaveAgencyLogo={(value) =>
-                  selectedAgencyId
-                    ? saveBrandLogo(selectedAgencyId, value)
-                    : false
+                agencyLogoUrl={
+                  selectableAgencies.find(
+                    (agency) => agency.id === selectedAgencyId,
+                  )?.logoUrl ??
+                  logoUrls[selectedAgencyId] ??
+                  null
                 }
+                onUploadAgencyLogo={uploadAgencyLogo}
                 setSelectedAgencyId={setSelectedAgencyId}
                 customerName={customerName}
                 setCustomerName={setCustomerName}
@@ -2207,6 +2254,7 @@ function AdminView({
   logoUrls,
   logoError,
   onSaveBrandLogo,
+  onUploadAgencyLogo,
   onInviteMember,
   onEditTeamMember,
   teamActionError,
@@ -2251,6 +2299,10 @@ function AdminView({
   logoUrls: Record<string, string>;
   logoError: string;
   onSaveBrandLogo: (key: string, value: string) => boolean;
+  onUploadAgencyLogo: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
   onInviteMember: () => void;
   onEditTeamMember: (member: MatrixTeamMember) => void;
   teamActionError: string;
@@ -2274,6 +2326,7 @@ function AdminView({
         logoUrls={logoUrls}
         logoError={logoError}
         onSaveBrandLogo={onSaveBrandLogo}
+        onUploadAgencyLogo={onUploadAgencyLogo}
       />
     );
   }
@@ -2584,7 +2637,7 @@ function AgencyManagementView({
                   .map((currency) => formatPaymentCurrency(paidByCurrency[currency]?.commission ?? 0, currency));
                 return (
                   <tr key={agency.id}>
-                    <td><div className="agency-cell"><AgencyLogo logoUrl={logoUrls[agency.id] ?? null} alt={`Logo de ${agency.name}`} /><span><strong>{agency.name}</strong><small>{agency.commission}% de comisión</small></span></div></td>
+                    <td><div className="agency-cell"><AgencyLogo logoUrl={agency.logoUrl ?? logoUrls[agency.id] ?? null} alt={`Logo de ${agency.name}`} /><span><strong>{agency.name}</strong><small>{agency.commission}% de comisión</small></span></div></td>
                     <td className="money-cell">{paidAmounts.length ? paidAmounts.join(" · ") : "—"}</td>
                     <td className="commission-cell">{commissions.length ? commissions.join(" · ") : "—"}</td>
                     <td><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></td>
@@ -2669,11 +2722,16 @@ function MatrixSettingsView({
   logoUrls,
   logoError,
   onSaveBrandLogo,
+  onUploadAgencyLogo,
 }: {
   agencies: Agency[];
   logoUrls: Record<string, string>;
   logoError: string;
   onSaveBrandLogo: (key: string, value: string) => boolean;
+  onUploadAgencyLogo: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
 }) {
   return (
     <>
@@ -2706,7 +2764,7 @@ function MatrixSettingsView({
       </section>
       <p className="matrix-readonly-note">Los campos se consultan desde Supabase. No se ofrece edición porque no hay un permiso UPDATE confirmado por el RLS disponible en el proyecto.</p>
       <section className="panel branding-settings-panel">
-        <div className="panel-header"><div><h2>Marca y logotipos</h2><p>URLs HTTPS guardadas solo en este navegador; no se modifica el esquema ni Storage.</p></div></div>
+        <div className="panel-header"><div><h2>Marca y logotipos</h2><p>El logo de IntegratCore se guarda en este navegador; los logos oficiales de agencia se guardan en Supabase Storage.</p></div></div>
         <div className="branding-editors">
           <BrandLogoEditor
             title="Espacio IntegratCore"
@@ -2715,12 +2773,13 @@ function MatrixSettingsView({
             onSave={(value) => onSaveBrandLogo("workspace", value)}
           />
           {agencies.map((agency) => (
-            <BrandLogoEditor
+            <AgencyLogoUpload
               key={agency.id}
+              agencyId={agency.id}
               title={agency.name}
-              description="Fallback automático a sus iniciales."
-              value={logoUrls[agency.id] ?? ""}
-              onSave={(value) => onSaveBrandLogo(agency.id, value)}
+              description="Logo oficial de esta agencia."
+              value={agency.logoUrl ?? logoUrls[agency.id] ?? null}
+              onUpload={onUploadAgencyLogo}
             />
           ))}
           {!agencies.length && <p className="matrix-readonly-note">No hay agencias visibles para configurar un logotipo.</p>}
@@ -2728,6 +2787,156 @@ function MatrixSettingsView({
         </div>
       </section>
     </>
+  );
+}
+
+function AgencyLogoUpload({
+  agencyId,
+  title,
+  description,
+  value,
+  onUpload,
+}: {
+  agencyId: string;
+  title: string;
+  description: string;
+  value: string | null;
+  onUpload: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
+}) {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const previewObjectUrl = useRef("");
+
+  useEffect(() => {
+    return () => {
+      if (previewObjectUrl.current) {
+        URL.revokeObjectURL(previewObjectUrl.current);
+      }
+    };
+  }, []);
+
+  function clearPreview() {
+    if (previewObjectUrl.current) {
+      URL.revokeObjectURL(previewObjectUrl.current);
+      previewObjectUrl.current = "";
+    }
+    setPreviewUrl("");
+  }
+
+  function selectFile(file: File | undefined) {
+    setError("");
+    setFeedback("");
+    clearPreview();
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size === 0 || file.size > 2 * 1024 * 1024) {
+      setError("La imagen debe pesar más de 0 y no superar 2 MB.");
+      setSelectedFile(null);
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
+    if (
+      file.type &&
+      file.type !== "application/octet-stream" &&
+      !file.type.startsWith("image/")
+    ) {
+      setError("Selecciona un archivo de imagen.");
+      setSelectedFile(null);
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
+    setSelectedFile(file);
+    previewObjectUrl.current = URL.createObjectURL(file);
+    setPreviewUrl(previewObjectUrl.current);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedFile) {
+      setError("Selecciona una imagen antes de subirla.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    setFeedback("");
+    try {
+      const result = await onUpload(agencyId, selectedFile);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setSelectedFile(null);
+      clearPreview();
+      if (fileInput.current) fileInput.current.value = "";
+      setFeedback("Logotipo subido y guardado en la agencia.");
+    } catch (uploadError) {
+      setError(
+        uploadError instanceof Error
+          ? uploadError.message
+          : "No se pudo subir el logotipo de la agencia.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form className="branding-editor agency-logo-upload" onSubmit={submit}>
+      <div><strong>{title}</strong><small>{description}</small></div>
+      <div className="branding-logo-preview">
+        {previewUrl ? (
+          <span className="agency-brand-logo">
+            <Image
+              src={previewUrl}
+              alt={`Vista previa del logo de ${title}`}
+              width={38}
+              height={38}
+              unoptimized
+            />
+          </span>
+        ) : (
+          <AgencyLogo
+            logoUrl={value}
+            alt={`Vista previa del logo de ${title}`}
+          />
+        )}
+        <span>
+          <strong>{previewUrl ? "Vista previa seleccionada" : "Logo oficial"}</strong>
+          <small>PNG, JPG, WebP, GIF o AVIF · máximo 2 MB</small>
+        </span>
+      </div>
+      <label className="agency-logo-file-input">
+        <span>Seleccionar imagen</span>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/*"
+          aria-label={`Seleccionar logo de ${title}`}
+          onChange={(event) => selectFile(event.currentTarget.files?.[0])}
+          disabled={pending}
+        />
+      </label>
+      <div className="branding-editor-actions">
+        <button
+          className="button-primary"
+          type="submit"
+          disabled={pending || !selectedFile}
+        >
+          {pending ? "Subiendo..." : "Subir logo"}
+        </button>
+      </div>
+      {error && <small className="agency-logo-upload-error" role="alert">{error}</small>}
+      {feedback && <small className="agency-logo-upload-success" role="status">{feedback}</small>}
+    </form>
   );
 }
 
@@ -2790,9 +2999,14 @@ function BrandLogoEditor({
 function OwnerAgencySettingsView({
   agency,
   loadError,
+  onUploadAgencyLogo,
 }: {
   agency: Agency | null;
   loadError: string | null;
+  onUploadAgencyLogo: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
 }) {
   const [copyFeedback, setCopyFeedback] = useState("");
   if (!agency) {
@@ -2839,6 +3053,15 @@ function OwnerAgencySettingsView({
         </dl>
         <p className="matrix-readonly-note">Solo un administrador matriz puede cambiar la comisión o el estado de la agencia.</p>
       </section>
+      <section className="panel owner-settings-card">
+        <AgencyLogoUpload
+          agencyId={agency.id}
+          title={`Logo de ${agency.name}`}
+          description="Puedes actualizar el logo oficial de tu propia agencia."
+          value={agency.logoUrl ?? null}
+          onUpload={onUploadAgencyLogo}
+        />
+      </section>
       <section className="panel owner-settings-card owner-settlement-card">
         <div className="panel-header">
           <div><h2>Datos para recibir cobros</h2><p>Información de cobro registrada para tu agencia.</p></div>
@@ -2873,7 +3096,7 @@ function OwnerAgencySettingsView({
           </button>
           {copyFeedback && <small role="status">{copyFeedback}</small>}
         </div>
-        <p className="matrix-readonly-note">La edición del color y del logotipo oficial está reservada al administrador matriz. La previsualización de logo del panel solo se guarda en este navegador.</p>
+        <p className="matrix-readonly-note">Puedes actualizar el logotipo de tu agencia. El color, la comisión y el estado solo los puede cambiar el administrador matriz.</p>
       </section>
     </>
   );
@@ -2884,6 +3107,7 @@ function OwnerView({
   agencyColor,
   profileFullName,
   agencyLogoUrl,
+  onUploadAgencyLogo,
   payments,
   summary,
   profileAgencySetting,
@@ -2898,6 +3122,10 @@ function OwnerView({
   agencyColor: string;
   profileFullName: string | null;
   agencyLogoUrl: string | null;
+  onUploadAgencyLogo: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
   payments: Payment[];
   summary: MatrixSummary;
   profileAgencySetting: Agency | null;
@@ -2913,6 +3141,7 @@ function OwnerView({
       <OwnerAgencySettingsView
         agency={profileAgencySetting}
         loadError={profileAgencyConfigError}
+        onUploadAgencyLogo={onUploadAgencyLogo}
       />
     );
   }
@@ -2930,7 +3159,7 @@ function OwnerView({
       </div>
       <div className="owner-grid">
         <section className="panel brand-panel">
-          <div className="panel-header"><div><h2>Identidad de tu agencia</h2><p>Personaliza cómo te ven tus clientes.</p></div><span className="settings-badge"><Icon name="settings" size={16} /></span></div>
+          <div className="panel-header"><div><h2>Identidad de tu agencia</h2><p>El logotipo oficial se puede cambiar desde Configuración.</p></div><span className="settings-badge"><Icon name="settings" size={16} /></span></div>
           <div className="profile-form">
             <label className="logo-upload">Logo de agencia<span className="logo-dropzone"><AgencyLogo logoUrl={agencyLogoUrl} alt={`Logo de ${agencyName}`} /><span><strong>{agencyLogoUrl ? "Logo de la agencia" : "Identidad IntegratPay"}</strong><small>{agencyLogoUrl ? "Imagen cargada desde su URL HTTPS." : "Se muestra el isotipo seguro de IntegratPay."}</small></span></span></label>
             <label>Nombre comercial<input value={agencyName} readOnly /></label>
@@ -3135,8 +3364,7 @@ function EmployeeView({
   selectedAgencyId,
   selectedAgencyName,
   agencyLogoUrl,
-  agencyLogoError,
-  onSaveAgencyLogo,
+  onUploadAgencyLogo,
   setSelectedAgencyId,
   customerName,
   setCustomerName,
@@ -3197,8 +3425,10 @@ function EmployeeView({
   selectedAgencyId: string;
   selectedAgencyName: string;
   agencyLogoUrl: string | null;
-  agencyLogoError: string;
-  onSaveAgencyLogo: (value: string) => boolean;
+  onUploadAgencyLogo: (
+    agencyId: string,
+    file: File,
+  ) => Promise<UploadAgencyLogoResult>;
   setSelectedAgencyId: (value: string) => void;
   customerName: string;
   setCustomerName: (value: string) => void;
@@ -3747,22 +3977,17 @@ function EmployeeView({
       {agencyLogoSettingsOpen && selectedAgencyName && (
         <Modal
           title={`Configuración de agencia · ${selectedAgencyName}`}
-          subtitle="Previsualiza y guarda el logo de esta agencia en este navegador."
+          subtitle="Sube el logotipo oficial de tu propia agencia."
           onClose={() => setAgencyLogoSettingsOpen(false)}
         >
           <div className="agency-logo-settings-content">
-            <BrandLogoEditor
+            <AgencyLogoUpload
+              agencyId={selectedAgencyId}
               title={`Logo de ${selectedAgencyName}`}
-              description="Pega una URL HTTPS; no se modifica Supabase ni Storage."
-              value={agencyLogoUrl ?? ""}
-              previewName={selectedAgencyName}
-              onSave={onSaveAgencyLogo}
+              description="La imagen se guarda en Supabase Storage y se muestra en los enlaces públicos."
+              value={agencyLogoUrl}
+              onUpload={onUploadAgencyLogo}
             />
-            {agencyLogoError && (
-              <p className="data-load-error" role="alert">
-                {agencyLogoError}
-              </p>
-            )}
           </div>
         </Modal>
       )}

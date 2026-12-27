@@ -51,6 +51,7 @@ export type Agency = {
   slug?: string;
   initials: string;
   color: string;
+  logoUrl?: string | null;
   active: boolean;
   commission: number;
   volume: number;

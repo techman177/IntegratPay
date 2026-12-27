@@ -24,6 +24,7 @@ type AgencyRow = {
   slug: string;
   initials: string;
   brand_color: string;
+  agency_logo_url: string | null;
   commission_rate: number | string;
   active: boolean;
   contact_email: string | null;
@@ -266,7 +267,7 @@ export default async function Home() {
   if (supabase) {
     let agenciesQuery = supabase
       .from("agencies")
-      .select("id, name, slug, initials, brand_color, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes")
+      .select("id, name, slug, initials, brand_color, agency_logo_url, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes")
       .order("name", { ascending: true });
     if (agencyId !== null) agenciesQuery = agenciesQuery.eq("id", agencyId);
 
@@ -414,6 +415,7 @@ export default async function Home() {
     slug: agency.slug,
     initials: agency.initials,
     color: agency.brand_color,
+    logoUrl: agency.agency_logo_url,
     active: agency.active,
     commission: Number(agency.commission_rate),
     volume: 0,

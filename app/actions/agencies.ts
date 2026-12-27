@@ -1,7 +1,8 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { getMatrixAdminAccess } from "@/lib/auth/matrix-admin";
+import { getMatrixAdminAccess, getProfileAccess } from "@/lib/auth/matrix-admin";
 import { normalizeWhatsAppPhone } from "@/lib/payments/whatsapp";
 import { createClient } from "@/lib/supabase/server";
 
@@ -76,6 +77,10 @@ export type UpdateAgencyResult =
 
 export type DeleteOrArchiveAgencyResult =
   | { ok: true; id: string; active: false }
+  | { ok: false; error: string };
+
+export type UploadAgencyLogoResult =
+  | { ok: true; agencyId: string; logoUrl: string }
   | { ok: false; error: string };
 
 const agencySelectColumns =
@@ -608,4 +613,203 @@ export async function deleteOrArchiveAgencyAction(
 
   revalidatePath("/");
   return { ok: true, id: result.data.id, active: false };
+}
+
+type AgencyLogoFormat = {
+  contentType: "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/avif";
+  extension: "jpg" | "png" | "webp" | "gif" | "avif";
+};
+
+function detectAgencyLogoFormat(bytes: Uint8Array): AgencyLogoFormat | null {
+  const matchesAscii = (offset: number, value: string) =>
+    value.split("").every((character, index) => bytes[offset + index] === character.charCodeAt(0));
+
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { contentType: "image/jpeg", extension: "jpg" };
+  }
+  if (
+    bytes[0] === 0x89 &&
+    matchesAscii(1, "PNG") &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { contentType: "image/png", extension: "png" };
+  }
+  if (matchesAscii(0, "GIF87a") || matchesAscii(0, "GIF89a")) {
+    return { contentType: "image/gif", extension: "gif" };
+  }
+  if (matchesAscii(0, "RIFF") && matchesAscii(8, "WEBP")) {
+    return { contentType: "image/webp", extension: "webp" };
+  }
+  if (
+    matchesAscii(4, "ftyp") &&
+    (matchesAscii(8, "avif") || matchesAscii(8, "avis"))
+  ) {
+    return { contentType: "image/avif", extension: "avif" };
+  }
+  return null;
+}
+
+export async function uploadAgencyLogoAction(
+  formData: FormData,
+): Promise<UploadAgencyLogoResult> {
+  const agencyId = formData.get("agencyId");
+  const file = formData.get("file");
+  if (
+    typeof agencyId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      agencyId,
+    )
+  ) {
+    return { ok: false, error: "El identificador de la agencia no es válido." };
+  }
+  if (!(file instanceof File)) {
+    return { ok: false, error: "Selecciona una imagen para subir." };
+  }
+  if (file.size === 0 || file.size > 2 * 1024 * 1024) {
+    return {
+      ok: false,
+      error: "La imagen debe pesar más de 0 y no superar 2 MB.",
+    };
+  }
+
+  let imageFormat: AgencyLogoFormat | null;
+  try {
+    imageFormat = detectAgencyLogoFormat(
+      new Uint8Array(await file.slice(0, 16).arrayBuffer()),
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo validar el archivo seleccionado.",
+    };
+  }
+  const declaredType = file.type.toLowerCase();
+  if (
+    !imageFormat ||
+    (declaredType &&
+      declaredType !== "application/octet-stream" &&
+      declaredType !== imageFormat.contentType &&
+      !(imageFormat.contentType === "image/jpeg" && declaredType === "image/jpg"))
+  ) {
+    return {
+      ok: false,
+      error: "El archivo no es una imagen compatible (PNG, JPG, WebP, GIF o AVIF).",
+    };
+  }
+
+  const access = await getProfileAccess();
+  if (access.status !== "authorized") {
+    return {
+      ok: false,
+      error:
+        access.status === "forbidden"
+          ? "Tu perfil no tiene permiso para cambiar este logotipo."
+          : "No se pudo validar tu sesión. Inicia sesión nuevamente.",
+    };
+  }
+  const isMatrixAdmin = access.profile.role === "matrix_admin";
+  if (
+    !isMatrixAdmin &&
+    ((access.profile.role !== "agency_owner" &&
+      access.profile.role !== "agency_employee") ||
+      access.profile.agency_id !== agencyId)
+  ) {
+    return {
+      ok: false,
+      error: "Solo puedes cambiar el logotipo de tu propia agencia.",
+    };
+  }
+
+  let supabase;
+  try {
+    supabase = await createClient();
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo preparar la sesión de Supabase.",
+    };
+  }
+
+  let agencyResult;
+  try {
+    agencyResult = await supabase
+      .from("agencies")
+      .select("id")
+      .eq("id", agencyId)
+      .maybeSingle();
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo consultar la agencia.",
+    };
+  }
+  if (agencyResult.error) {
+    return { ok: false, error: agencyResult.error.message };
+  }
+  if (!agencyResult.data) {
+    return { ok: false, error: "La agencia no existe o no está disponible." };
+  }
+
+  const objectPath = `${agencyId}/${randomUUID()}.${imageFormat.extension}`;
+  let uploadResult;
+  try {
+    uploadResult = await supabase.storage
+      .from("agency-logos")
+      .upload(objectPath, file, {
+        cacheControl: "3600",
+        contentType: imageFormat.contentType,
+        upsert: false,
+      });
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo subir el logotipo a Supabase Storage.",
+    };
+  }
+  if (uploadResult.error) {
+    return { ok: false, error: uploadResult.error.message };
+  }
+
+  const logoUrl = supabase.storage
+    .from("agency-logos")
+    .getPublicUrl(objectPath).data.publicUrl;
+  let updateResult;
+  try {
+    updateResult = await supabase.rpc("set_agency_logo_url", {
+      p_agency_id: agencyId,
+      p_logo_url: logoUrl,
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "La imagen se subió, pero no se pudo guardar en la agencia.",
+    };
+  }
+  if (updateResult.error) {
+    return {
+      ok: false,
+      error: `La imagen se subió, pero no se guardó en la agencia: ${updateResult.error.message}`,
+    };
+  }
+
+  revalidatePath("/");
+  return { ok: true, agencyId, logoUrl };
 }
