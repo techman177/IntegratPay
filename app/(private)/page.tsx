@@ -21,10 +21,23 @@ import type {
 type AgencyRow = {
   id: string;
   name: string;
+  slug: string;
   initials: string;
   brand_color: string;
   commission_rate: number | string;
   active: boolean;
+  contact_email: string | null;
+  contact_whatsapp: string | null;
+  base_currency: PaymentCurrency;
+  legal_name: string | null;
+  tax_id: string | null;
+  default_language: string;
+  timezone: string;
+  contact_person: string | null;
+  enabled_payment_methods: string[] | null;
+  settlement_details: string | null;
+  plan: string;
+  internal_notes: string | null;
 };
 
 type PaymentLinkRow = {
@@ -245,7 +258,7 @@ export default async function Home() {
       Promise.resolve(
         supabase
           .from("agencies")
-          .select("id, name, initials, brand_color, commission_rate, active")
+          .select("id, name, slug, initials, brand_color, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes")
           .order("name", { ascending: true }),
       )
         .then((result) => ({ result, failure: null as unknown }))
@@ -374,11 +387,30 @@ export default async function Home() {
   const initialAgencies: Agency[] = agencyRows.map((agency) => ({
     id: agency.id,
     name: agency.name,
+    slug: agency.slug,
     initials: agency.initials,
     color: agency.brand_color,
     active: agency.active,
     commission: Number(agency.commission_rate),
     volume: 0,
+    contactEmail: agency.contact_email,
+    contactWhatsapp: agency.contact_whatsapp,
+    baseCurrency:
+      agency.base_currency === "DOP" || agency.base_currency === "EUR"
+        ? agency.base_currency
+        : "USD",
+    legalName: agency.legal_name,
+    taxId: agency.tax_id,
+    defaultLanguage:
+      agency.default_language === "en" || agency.default_language === "it"
+        ? agency.default_language
+        : "es",
+    timeZone: agency.timezone || "America/Santo_Domingo",
+    contactPerson: agency.contact_person,
+    enabledPaymentMethods: agency.enabled_payment_methods ?? ["tilopay"],
+    settlementDetails: agency.settlement_details,
+    plan: agency.plan || "standard",
+    internalNotes: agency.internal_notes,
     payments: { tilopay: true, wetravel: false, binance: false },
   }));
   const initialPayments: Payment[] = paymentRows.map((payment) => ({

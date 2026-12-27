@@ -9,7 +9,12 @@ import {
 } from "react";
 import Image from "next/image";
 import AgencyLogo from "@/app/components/agency-logo";
-import { createAgencyAction } from "@/app/actions/agencies";
+import {
+  createAgencyAction,
+  deleteOrArchiveAgencyAction,
+  updateAgencyAction,
+  type AgencyActionData,
+} from "@/app/actions/agencies";
 import {
   cancelPaymentLinkAction,
   createPaymentLinkAction,
@@ -546,20 +551,88 @@ function agencySlugPreview(value: string): string {
     .replace(/-+$/g, "") || "agencia";
 }
 
+function agencyFormInputFromData(formData: FormData) {
+  const getValue = (key: string) => formData.get(key)?.toString() ?? "";
+  return {
+    name: getValue("name"),
+    slug: getValue("slug"),
+    color: getValue("color") || "#0e9f83",
+    commissionRate: Number(getValue("commission_rate")),
+    contactEmail: getValue("contact_email"),
+    contactWhatsapp: getValue("contact_whatsapp"),
+    baseCurrency: getValue("base_currency"),
+    legalName: getValue("legal_name"),
+    taxId: getValue("tax_id"),
+    defaultLanguage: getValue("default_language"),
+    timeZone: getValue("timezone"),
+    contactPerson: getValue("contact_person"),
+    enabledPaymentMethods: formData
+      .getAll("enabled_payment_methods")
+      .map((value) => value.toString()),
+    settlementDetails: getValue("settlement_details"),
+    active: getValue("status") === "active",
+    plan: getValue("plan"),
+    internalNotes: getValue("internal_notes"),
+  };
+}
+
+function dashboardAgencyFromRecord(
+  record: AgencyActionData,
+  previous?: Agency,
+): Agency {
+  return {
+    id: record.id,
+    name: record.name,
+    slug: record.slug,
+    initials: record.initials,
+    color: record.brand_color,
+    active: record.active,
+    commission: Number(record.commission_rate),
+    volume: previous?.volume ?? 0,
+    contactEmail: record.contact_email,
+    contactWhatsapp: record.contact_whatsapp,
+    baseCurrency:
+      record.base_currency === "DOP" || record.base_currency === "EUR"
+        ? record.base_currency
+        : "USD",
+    legalName: record.legal_name,
+    taxId: record.tax_id,
+    defaultLanguage:
+      record.default_language === "en" || record.default_language === "it"
+        ? record.default_language
+        : "es",
+    timeZone: record.timezone,
+    contactPerson: record.contact_person,
+    enabledPaymentMethods: record.enabled_payment_methods,
+    settlementDetails: record.settlement_details,
+    plan: record.plan,
+    internalNotes: record.internal_notes,
+    payments: {
+      tilopay: record.enabled_payment_methods.includes("tilopay"),
+      wetravel: record.enabled_payment_methods.includes("wetravel"),
+      binance: record.enabled_payment_methods.includes("binance_pay"),
+    },
+  };
+}
+
 function AgencyCreationForm({
   pending,
   error,
+  agency,
   onSubmit,
   onCancel,
 }: {
   pending: boolean;
   error: string;
+  agency?: Agency;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onCancel: () => void;
 }) {
-  const [commercialName, setCommercialName] = useState("");
-  const [slug, setSlug] = useState("");
-  const [slugEdited, setSlugEdited] = useState(false);
+  const [commercialName, setCommercialName] = useState(agency?.name ?? "");
+  const [slug, setSlug] = useState(
+    agency?.slug ?? agencySlugPreview(agency?.name ?? ""),
+  );
+  const [slugEdited, setSlugEdited] = useState(Boolean(agency));
 
   return (
     <form className="modal-form agency-creation-form" onSubmit={onSubmit}>
@@ -598,15 +671,15 @@ function AgencyCreationForm({
       </label>
       <div className="form-row">
         <label>Correo operativo
-          <input name="contact_email" type="email" placeholder="operaciones@agencia.com" maxLength={254} disabled={pending} />
+          <input name="contact_email" type="email" defaultValue={agency?.contactEmail ?? ""} placeholder="operaciones@agencia.com" maxLength={254} disabled={pending} />
         </label>
         <label>WhatsApp operativo
-          <input name="contact_whatsapp" type="tel" placeholder="+1 809 555 0100" maxLength={32} disabled={pending} />
+          <input name="contact_whatsapp" type="tel" defaultValue={agency?.contactWhatsapp ?? ""} placeholder="+1 809 555 0100" maxLength={32} disabled={pending} />
         </label>
       </div>
       <div className="form-row">
         <label>Moneda base
-          <select name="base_currency" defaultValue="USD" disabled={pending}>
+          <select name="base_currency" defaultValue={agency?.baseCurrency ?? "USD"} disabled={pending}>
             <option value="USD">USD · Dólar</option>
             <option value="DOP">DOP · Peso dominicano</option>
             <option value="EUR">EUR · Euro</option>
@@ -614,7 +687,7 @@ function AgencyCreationForm({
         </label>
         <label>Color principal
           <span className="color-field">
-            <input name="color" type="color" defaultValue="#0e9f83" disabled={pending} />
+            <input name="color" type="color" defaultValue={agency?.color ?? "#0e9f83"} disabled={pending} />
             <span>Elige el color de marca</span>
           </span>
         </label>
@@ -622,12 +695,12 @@ function AgencyCreationForm({
       <div className="form-row">
         <label>Comisión de plataforma
           <span className="input-suffix">
-            <input name="commission_rate" type="number" min="0" max="100" step="0.01" defaultValue="1.5" required disabled={pending} />
+            <input name="commission_rate" type="number" min="0" max="100" step="0.01" defaultValue={agency?.commission ?? 1.5} required disabled={pending} />
             <span>%</span>
           </span>
         </label>
         <label>Estado
-          <select name="status" defaultValue="active" disabled={pending}>
+          <select name="status" defaultValue={agency?.active === false ? "inactive" : "active"} disabled={pending}>
             <option value="active">Activa</option>
             <option value="inactive">Suspendida</option>
           </select>
@@ -638,26 +711,26 @@ function AgencyCreationForm({
         <div className="agency-registration-fields">
           <div className="form-row">
             <label>Razón social
-              <input name="legal_name" maxLength={160} disabled={pending} />
+              <input name="legal_name" defaultValue={agency?.legalName ?? ""} maxLength={160} disabled={pending} />
             </label>
             <label>RNC/NIT/ID fiscal
-              <input name="tax_id" maxLength={100} disabled={pending} />
+              <input name="tax_id" defaultValue={agency?.taxId ?? ""} maxLength={100} disabled={pending} />
             </label>
           </div>
           <div className="form-row">
             <label>Idioma por defecto
-              <select name="default_language" defaultValue="es" disabled={pending}>
+              <select name="default_language" defaultValue={agency?.defaultLanguage ?? "es"} disabled={pending}>
                 <option value="es">Español</option>
                 <option value="en">English</option>
                 <option value="it">Italiano</option>
               </select>
             </label>
             <label>Zona horaria
-              <input name="timezone" defaultValue="America/Santo_Domingo" maxLength={100} disabled={pending} />
+              <input name="timezone" defaultValue={agency?.timeZone ?? "America/Santo_Domingo"} maxLength={100} disabled={pending} />
             </label>
           </div>
-          <label>Persona de contacto
-            <input name="contact_person" maxLength={120} disabled={pending} />
+          <label>Nombre del dueño o usuario (para el saludo)
+            <input name="contact_person" defaultValue={agency?.contactPerson ?? ""} placeholder="Ej. Hansel, Lucía, Carlos" maxLength={120} disabled={pending} />
           </label>
           <fieldset className="agency-gateway-fieldset" disabled={pending}>
             <legend>Pasarelas habilitadas</legend>
@@ -675,7 +748,11 @@ function AgencyCreationForm({
                     type="checkbox"
                     name="enabled_payment_methods"
                     value={value}
-                    defaultChecked={value === "tilopay"}
+                    defaultChecked={
+                      agency
+                        ? (agency.enabledPaymentMethods ?? ["tilopay"]).includes(value)
+                        : value === "tilopay"
+                    }
                   />
                   {label}
                 </label>
@@ -683,24 +760,24 @@ function AgencyCreationForm({
             </div>
           </fieldset>
           <label>Datos de liquidación
-            <textarea name="settlement_details" maxLength={2000} rows={3} disabled={pending} />
+            <textarea name="settlement_details" defaultValue={agency?.settlementDetails ?? ""} maxLength={2000} rows={3} disabled={pending} />
             <small>Evita incluir contraseñas, tokens o credenciales bancarias.</small>
           </label>
           <div className="form-row">
             <label>Plan
-              <input name="plan" defaultValue="standard" maxLength={60} disabled={pending} />
+              <input name="plan" defaultValue={agency?.plan ?? "standard"} maxLength={60} disabled={pending} />
             </label>
             <label>Notas internas
-              <input name="internal_notes" maxLength={2000} disabled={pending} />
+              <input name="internal_notes" defaultValue={agency?.internalNotes ?? ""} maxLength={2000} disabled={pending} />
             </label>
           </div>
         </div>
       </details>
-      <div className="modal-note"><span className="secure-dot" />La creación se intenta con la sesión actual y queda sujeta a RLS. Los datos de registro adicionales requieren la migración SQL indicada.</div>
+      <div className="modal-note"><span className="secure-dot" />El guardado se intenta con la sesión de administrador y queda sujeto a RLS. La información de liquidación no debe incluir credenciales.</div>
       {error && <p className="login-error" role="alert">{error}</p>}
       <div className="modal-actions">
         <button className="button-secondary" type="button" onClick={onCancel} disabled={pending}>Cancelar</button>
-        <button className="button-primary" type="submit" disabled={pending}>{pending ? "Creando..." : "Crear agencia"} <Icon name="arrow" size={15} /></button>
+        <button className="button-primary" type="submit" disabled={pending}>{pending ? "Guardando..." : agency ? "Guardar cambios" : "Crear agencia"} <Icon name="arrow" size={15} /></button>
       </div>
     </form>
   );
@@ -761,6 +838,10 @@ export default function Dashboard({
   const [modal, setModal] = useState<"agency" | null>(null);
   const [agencyCreationPending, setAgencyCreationPending] = useState(false);
   const [agencyCreationError, setAgencyCreationError] = useState("");
+  const [agencyBeingEdited, setAgencyBeingEdited] = useState<Agency | null>(null);
+  const [agencyToDeactivate, setAgencyToDeactivate] = useState<Agency | null>(null);
+  const [agencyActionPending, setAgencyActionPending] = useState(false);
+  const [agencyActionError, setAgencyActionError] = useState("");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [workspaceId, setWorkspaceId] = useState("matrix");
@@ -947,56 +1028,17 @@ export default function Dashboard({
   async function createAgency(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
-    const name = formData.get("name")?.toString().trim();
-    const color = formData.get("color")?.toString() || "#0e9f83";
-    const getValue = (key: string) => formData.get(key)?.toString() ?? "";
-    const enabledPaymentMethods = formData
-      .getAll("enabled_payment_methods")
-      .map((value) => value.toString());
+    const input = agencyFormInputFromData(formData);
     setAgencyCreationError("");
     setAgencyCreationPending(true);
     try {
-      const result = await createAgencyAction({
-        name: name ?? "",
-        slug: getValue("slug"),
-        color,
-        commissionRate: Number(getValue("commission_rate")),
-        contactEmail: getValue("contact_email"),
-        contactWhatsapp: getValue("contact_whatsapp"),
-        baseCurrency: getValue("base_currency"),
-        legalName: getValue("legal_name"),
-        taxId: getValue("tax_id"),
-        defaultLanguage: getValue("default_language"),
-        timeZone: getValue("timezone"),
-        contactPerson: getValue("contact_person"),
-        enabledPaymentMethods,
-        settlementDetails: getValue("settlement_details"),
-        active: getValue("status") === "active",
-        plan: getValue("plan"),
-        internalNotes: getValue("internal_notes"),
-      });
+      const result = await createAgencyAction(input);
       if (!result.ok) {
         setAgencyCreationError(result.error);
         return;
       }
-      setAgencies((current) => [
-        ...current,
-        {
-          id: result.data.id,
-          name: result.data.name,
-          slug: result.data.slug,
-          initials: result.data.initials,
-          color: result.data.brand_color,
-          active: result.data.active,
-          commission: result.data.commission_rate,
-          volume: 0,
-          payments: {
-            tilopay: enabledPaymentMethods.includes("tilopay"),
-            wetravel: enabledPaymentMethods.includes("wetravel"),
-            binance: enabledPaymentMethods.includes("binance_pay"),
-          },
-        },
-      ]);
+      const newAgency = dashboardAgencyFromRecord(result.data);
+      setAgencies((current) => [...current, newAgency]);
       setSelectedAgencyId(result.data.id);
       setModal(null);
       showNotice(`Agencia creada · ${result.data.slug}`);
@@ -1006,6 +1048,72 @@ export default function Dashboard({
       );
     } finally {
       setAgencyCreationPending(false);
+    }
+  }
+
+  async function updateAgency(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!agencyBeingEdited) return;
+    const formData = new FormData(event.currentTarget);
+    setAgencyActionError("");
+    setAgencyActionPending(true);
+    try {
+      const result = await updateAgencyAction({
+        id: agencyBeingEdited.id,
+        ...agencyFormInputFromData(formData),
+      });
+      if (!result.ok) {
+        setAgencyActionError(result.error);
+        return;
+      }
+      setAgencies((current) =>
+        current.map((agency) =>
+          agency.id === result.data.id
+            ? dashboardAgencyFromRecord(result.data, agency)
+            : agency,
+        ),
+      );
+      setAgencyBeingEdited(null);
+      showNotice("Agencia actualizada correctamente");
+    } catch (error) {
+      setAgencyActionError(
+        error instanceof Error ? error.message : "No se pudo actualizar la agencia.",
+      );
+    } finally {
+      setAgencyActionPending(false);
+    }
+  }
+
+  async function deactivateAgency() {
+    if (!agencyToDeactivate) return;
+    setAgencyActionError("");
+    setAgencyActionPending(true);
+    try {
+      const result = await deleteOrArchiveAgencyAction(agencyToDeactivate.id);
+      if (!result.ok) {
+        setAgencyActionError(result.error);
+        return;
+      }
+      setAgencies((current) =>
+        current.map((agency) =>
+          agency.id === result.id ? { ...agency, active: false } : agency,
+        ),
+      );
+      if (selectedAgencyId === result.id) {
+        setSelectedAgencyId(
+          agencies.find((agency) => agency.id !== result.id && agency.active)?.id ??
+            "",
+        );
+      }
+      if (workspaceId === result.id) setWorkspaceId("matrix");
+      setAgencyToDeactivate(null);
+      showNotice("Agencia desactivada; se conservaron sus links e historial");
+    } catch (error) {
+      setAgencyActionError(
+        error instanceof Error ? error.message : "No se pudo desactivar la agencia.",
+      );
+    } finally {
+      setAgencyActionPending(false);
     }
   }
 
@@ -1701,6 +1809,16 @@ export default function Dashboard({
                 setAgencyCreationError("");
                 setModal("agency");
               }}
+              onEditAgency={(agency) => {
+                setAgencyActionError("");
+                setAgencyBeingEdited(agency);
+              }}
+              onDeactivateAgency={(agency) => {
+                setAgencyActionError("");
+                setAgencyToDeactivate(agency);
+              }}
+              agencyActionPending={agencyActionPending}
+              agencyActionError={agencyActionError}
               section={activeSection}
               administratorName={administratorName}
               summary={matrixSummary}
@@ -1835,6 +1953,42 @@ export default function Dashboard({
             onSubmit={createAgency}
             onCancel={() => setModal(null)}
           />
+        </Modal>
+      )}
+
+      {agencyBeingEdited && (
+        <Modal
+          title={`Editar agencia · ${agencyBeingEdited.name}`}
+          subtitle="Actualiza los datos registrados de esta agencia."
+          className="agency-creation-modal"
+          onClose={() => !agencyActionPending && setAgencyBeingEdited(null)}
+        >
+          <AgencyCreationForm
+            agency={agencyBeingEdited}
+            pending={agencyActionPending}
+            error={agencyActionError}
+            onSubmit={updateAgency}
+            onCancel={() => setAgencyBeingEdited(null)}
+          />
+        </Modal>
+      )}
+
+      {agencyToDeactivate && (
+        <Modal
+          title="Desactivar agencia"
+          subtitle={agencyToDeactivate.name}
+          onClose={() => !agencyActionPending && setAgencyToDeactivate(null)}
+        >
+          <div className="agency-deactivate-content">
+            <p>La agencia dejará de estar disponible para nuevos cobros. Sus links, pagos y comisiones se conservarán; no se borrará ningún registro.</p>
+            {agencyActionError && <p className="login-error" role="alert">{agencyActionError}</p>}
+            <div className="modal-actions">
+              <button className="button-secondary" type="button" onClick={() => setAgencyToDeactivate(null)} disabled={agencyActionPending}>Volver</button>
+              <button className="button-danger" type="button" onClick={() => void deactivateAgency()} disabled={agencyActionPending || !agencyToDeactivate.active}>
+                {agencyActionPending ? "Desactivando..." : "Desactivar agencia"}
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 
@@ -1983,6 +2137,10 @@ function AdminView({
   query,
   setQuery,
   onCreate,
+  onEditAgency,
+  onDeactivateAgency,
+  agencyActionPending,
+  agencyActionError,
   section,
   administratorName,
   summary,
@@ -2020,6 +2178,10 @@ function AdminView({
   query: string;
   setQuery: (value: string) => void;
   onCreate: () => void;
+  onEditAgency: (agency: Agency) => void;
+  onDeactivateAgency: (agency: Agency) => void;
+  agencyActionPending: boolean;
+  agencyActionError: string;
   section: string;
   administratorName: string;
   summary: MatrixSummary;
@@ -2110,6 +2272,10 @@ function AdminView({
         query={query}
         setQuery={setQuery}
         onCreate={onCreate}
+        onEditAgency={onEditAgency}
+        onDeactivateAgency={onDeactivateAgency}
+        actionPending={agencyActionPending}
+        actionError={agencyActionError}
         statusFilter={agencyStatusFilter}
         onStatusFilterChange={onAgencyStatusFilterChange}
         logoUrls={logoUrls}
@@ -2325,6 +2491,10 @@ function AgencyManagementView({
   query,
   setQuery,
   onCreate,
+  onEditAgency,
+  onDeactivateAgency,
+  actionPending,
+  actionError,
   statusFilter,
   onStatusFilterChange,
   logoUrls,
@@ -2335,6 +2505,10 @@ function AgencyManagementView({
   query: string;
   setQuery: (value: string) => void;
   onCreate: () => void;
+  onEditAgency: (agency: Agency) => void;
+  onDeactivateAgency: (agency: Agency) => void;
+  actionPending: boolean;
+  actionError: string;
   statusFilter: "all" | "active" | "inactive";
   onStatusFilterChange: (value: "all" | "active" | "inactive") => void;
   logoUrls: Record<string, string>;
@@ -2357,9 +2531,10 @@ function AgencyManagementView({
             </label>
           </div>
         </div>
+        {actionError && <p className="data-load-error agency-action-error" role="alert">{actionError}</p>}
         <div className="agency-table-wrap">
           <table className="agency-table">
-            <thead><tr><th>AGENCIA</th><th>VOLUMEN PAGADO POR MONEDA</th><th>COMISIÓN POR MONEDA</th><th>ESTADO</th></tr></thead>
+            <thead><tr><th>AGENCIA</th><th>VOLUMEN PAGADO POR MONEDA</th><th>COMISIÓN POR MONEDA</th><th>ESTADO</th><th>ACCIONES</th></tr></thead>
             <tbody>
               {agencies.map((agency) => {
                 const paidByCurrency = summary.paidByAgency[agency.id] ?? {};
@@ -2375,16 +2550,24 @@ function AgencyManagementView({
                     <td className="money-cell">{paidAmounts.length ? paidAmounts.join(" · ") : "—"}</td>
                     <td className="commission-cell">{commissions.length ? commissions.join(" · ") : "—"}</td>
                     <td><span className={agency.active ? "active-text" : "inactive-text"}>{agency.active ? "Activa" : "Suspendida"}</span></td>
+                    <td>
+                      <div className="agency-row-actions">
+                        <button className="agency-edit-button" type="button" onClick={() => onEditAgency(agency)} disabled={actionPending}>Editar</button>
+                        <button className="agency-deactivate-button" type="button" onClick={() => onDeactivateAgency(agency)} disabled={actionPending || !agency.active}>
+                          {agency.active ? "Eliminar / Desactivar" : "Inactiva"}
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 );
               })}
-              {agencies.length === 0 && <tr><td className="empty-table" colSpan={4}>No hay agencias que coincidan con estos filtros.</td></tr>}
+              {agencies.length === 0 && <tr><td className="empty-table" colSpan={5}>No hay agencias que coincidan con estos filtros.</td></tr>}
             </tbody>
           </table>
         </div>
         <div className="table-footer"><span>Mostrando <strong>{agencies.length}</strong> de <strong>{allAgencies.length}</strong> agencias visibles</span></div>
       </section>
-      <p className="matrix-readonly-note">Los estados y métodos de pago no se pueden editar desde esta vista: no se confirmó un permiso de escritura seguro para esos campos.</p>
+      <p className="matrix-readonly-note">Los cambios se guardan con la sesión de administrador y quedan sujetos a las políticas RLS; si no tienes permiso, se mostrará el error y no se simulará el guardado.</p>
     </>
   );
 }
@@ -2802,6 +2985,12 @@ function EmployeeView({
   onResendWhatsApp: (payment: Payment, messageOverride?: string) => void;
   section: string;
 }) {
+  const selectedAgency =
+    agencies.find((agency) => agency.id === selectedAgencyId) ?? null;
+  const employeeAgencyName =
+    selectedAgency?.name.trim() || selectedAgencyName.trim() || "Tu agencia";
+  const greetingName =
+    selectedAgency?.contactPerson?.trim() || employeeAgencyName;
   const normalizedCustomerPhone = normalizeWhatsAppPhone(customerPhone);
   const [expiryControlsVisible, setExpiryControlsVisible] = useState(false);
   const [agencyLogoSettingsOpen, setAgencyLogoSettingsOpen] = useState(false);
@@ -2866,7 +3055,7 @@ function EmployeeView({
   return (
     <>
       <div className="page-heading employee-heading">
-        <div><div className="eyebrow"><span className="eyebrow-dot" />BAHÍA TRAVEL</div><h1>Hola, Lucía</h1><p>Genera un link de cobro para tu próxima reserva.</p></div>
+        <div><div className="eyebrow"><span className="eyebrow-dot" />{employeeAgencyName}</div><h1>Hola, {greetingName}</h1><p>Genera un link de cobro para tu próxima reserva.</p></div>
         <div className="employee-heading-actions">
           <div className="secure-label"><span className="secure-dot" />Espacio seguro</div>
           <button

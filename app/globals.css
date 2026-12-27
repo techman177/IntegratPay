@@ -271,6 +271,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .active-text, .inactive-text { font-size: 9px; }
 .active-text { color: #378874; }
 .inactive-text { color: #a0a9a7; }
+.agency-row-actions { display: flex; align-items: center; gap: 6px; }
+.agency-edit-button, .agency-deactivate-button { min-height: 28px; border: 1px solid #e2eae6; border-radius: 5px; padding: 0 8px; color: #4d7168; background: #fff; font-size: 9px; font-weight: 600; cursor: pointer; }
+.agency-edit-button:hover { border-color: #b9dacf; color: #12826b; background: #f7fbf9; }
+.agency-deactivate-button { border-color: #ebd8d8; color: #9d4c4c; }
+.agency-deactivate-button:hover:not(:disabled) { border-color: #cc8b8b; color: #873737; background: #fff8f8; }
+.agency-edit-button:disabled, .agency-deactivate-button:disabled { opacity: .6; cursor: not-allowed; }
+.agency-action-error { margin: 0 18px 12px; }
 .table-more { border: 0; background: transparent; padding: 4px; color: #97a3a0; cursor: pointer; }
 .table-more:hover { color: var(--green-dark); }
 .empty-table { height: 90px !important; color: #8b9896 !important; text-align: center; }
@@ -644,6 +651,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .modal-note { display: flex; align-items: center; gap: 8px; padding: 10px; border-radius: 6px; color: #71817e; background: #f5f8f6; font-size: 9px; }
 .modal-note > svg { color: #609283; flex: 0 0 auto; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 19px; }
+.button-danger { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #b75454; border-radius: 6px; padding: 0 12px; color: #fff; background: #b75454; font-size: 10px; font-weight: 650; cursor: pointer; }
+.button-danger:hover:not(:disabled) { border-color: #943d3d; background: #943d3d; }
+.button-danger:disabled { opacity: .65; cursor: not-allowed; }
+.agency-deactivate-content > p:first-child { margin: 0; color: #697a76; font-size: 10px; line-height: 1.6; }
 .toast { position: fixed; z-index: 30; right: 22px; bottom: 22px; display: flex; align-items: center; gap: 9px; max-width: min(420px, calc(100vw - 32px)); padding: 12px 15px 12px 11px; border: 1px solid #dcebe5; border-radius: 9px; background: white; color: #425a55; box-shadow: 0 10px 30px #18353116; font-size: 11px; animation: modal-in .18s ease-out; }
 .toast-check { width: 23px; height: 23px; display: grid; place-items: center; border-radius: 50%; color: #14856c; background: #e7f5ef; }
 

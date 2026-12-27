@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { getMatrixAdminAccess } from "@/lib/auth/matrix-admin";
 import { normalizeWhatsAppPhone } from "@/lib/payments/whatsapp";
 import { createClient } from "@/lib/supabase/server";
@@ -15,20 +16,70 @@ const agencyPaymentMethods = [
 
 type AgencyPaymentMethod = (typeof agencyPaymentMethods)[number];
 
+export type AgencyFormInput = {
+  name: string;
+  slug?: string;
+  color: string;
+  commissionRate?: number;
+  contactEmail?: string;
+  contactWhatsapp?: string;
+  baseCurrency?: string;
+  legalName?: string;
+  taxId?: string;
+  defaultLanguage?: string;
+  timeZone?: string;
+  contactPerson?: string;
+  enabledPaymentMethods?: string[];
+  settlementDetails?: string;
+  active?: boolean;
+  plan?: string;
+  internalNotes?: string;
+};
+
+type NormalizedAgencyInput = {
+  name: string;
+  slug: string;
+  initials: string;
+  brand_color: string;
+  commission_rate: number;
+  active: boolean;
+  contact_email: string | null;
+  contact_whatsapp: string | null;
+  base_currency: string;
+  legal_name: string | null;
+  tax_id: string | null;
+  default_language: string;
+  timezone: string;
+  contact_person: string | null;
+  enabled_payment_methods: string[];
+  settlement_details: string | null;
+  plan: string;
+  internal_notes: string | null;
+};
+
+type AgencyDatabaseRecord = NormalizedAgencyInput & {
+  id: string;
+};
+
+export type AgencyActionData = AgencyDatabaseRecord;
+
 export type CreateAgencyResult =
   | {
       ok: true;
-      data: {
-        id: string;
-        name: string;
-        slug: string;
-        initials: string;
-        brand_color: string;
-        commission_rate: number;
-        active: boolean;
-      };
+      data: AgencyActionData;
     }
   | { ok: false; error: string };
+
+export type UpdateAgencyResult =
+  | { ok: true; data: AgencyActionData }
+  | { ok: false; error: string };
+
+export type DeleteOrArchiveAgencyResult =
+  | { ok: true; id: string; active: false }
+  | { ok: false; error: string };
+
+const agencySelectColumns =
+  "id, name, slug, initials, brand_color, commission_rate, active, contact_email, contact_whatsapp, base_currency, legal_name, tax_id, default_language, timezone, contact_person, enabled_payment_methods, settlement_details, plan, internal_notes";
 
 function slugifyAgencyValue(value: string): string {
   return (
@@ -78,30 +129,43 @@ function isSlugUniqueConflict(error: {
   );
 }
 
-export async function createAgencyAction(input: {
-  name: string;
-  slug?: string;
-  color: string;
-  commissionRate?: number;
-  contactEmail?: string;
-  contactWhatsapp?: string;
-  baseCurrency?: string;
-  legalName?: string;
-  taxId?: string;
-  defaultLanguage?: string;
-  timeZone?: string;
-  contactPerson?: string;
-  enabledPaymentMethods?: string[];
-  settlementDetails?: string;
-  active?: boolean;
-  plan?: string;
-  internalNotes?: string;
-}): Promise<CreateAgencyResult> {
+function validateAgencyInput(
+  input: unknown,
+): { ok: true; data: NormalizedAgencyInput } | { ok: false; error: string } {
   if (!input || typeof input !== "object") {
     return { ok: false, error: "Los datos de la agencia no son válidos." };
   }
-  const name = typeof input?.name === "string" ? input.name.trim() : "";
-  const color = typeof input?.color === "string" ? input.color.trim() : "";
+  const fields = input as Record<string, unknown>;
+  const stringFields = [
+    "name",
+    "slug",
+    "color",
+    "contactEmail",
+    "contactWhatsapp",
+    "baseCurrency",
+    "legalName",
+    "taxId",
+    "defaultLanguage",
+    "timeZone",
+    "contactPerson",
+    "settlementDetails",
+    "plan",
+    "internalNotes",
+  ];
+  if (
+    stringFields.some(
+      (field) =>
+        fields[field] !== undefined &&
+        fields[field] !== null &&
+        typeof fields[field] !== "string",
+    )
+  ) {
+    return { ok: false, error: "Uno o más campos de la agencia no son válidos." };
+  }
+  const getText = (key: string) =>
+    typeof fields[key] === "string" ? (fields[key] as string).trim() : "";
+  const name = getText("name");
+  const color = getText("color");
   if (name.length < 2 || name.length > 100) {
     return {
       ok: false,
@@ -111,13 +175,9 @@ export async function createAgencyAction(input: {
   if (!/^#[0-9a-f]{6}$/i.test(color)) {
     return { ok: false, error: "El color de marca no es válido." };
   }
-  const slug = slugifyAgencyValue(
-    typeof input.slug === "string" && input.slug.trim()
-      ? input.slug.trim()
-      : name,
-  );
+  const slug = slugifyAgencyValue(getText("slug") || name);
   const commissionRate =
-    input.commissionRate === undefined ? 1.5 : Number(input.commissionRate);
+    fields.commissionRate === undefined ? 1.5 : Number(fields.commissionRate);
   if (
     !Number.isFinite(commissionRate) ||
     commissionRate < 0 ||
@@ -125,23 +185,19 @@ export async function createAgencyAction(input: {
   ) {
     return { ok: false, error: "La comisión debe estar entre 0 y 100%." };
   }
-  const active = input.active === undefined ? true : input.active;
+  const active = fields.active === undefined ? true : fields.active;
   if (typeof active !== "boolean") {
     return { ok: false, error: "El estado de la agencia no es válido." };
   }
 
-  const contactEmail =
-    typeof input.contactEmail === "string" ? input.contactEmail.trim() : "";
+  const contactEmail = getText("contactEmail");
   if (
     contactEmail.length > 254 ||
     (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail))
   ) {
     return { ok: false, error: "El correo operativo no es válido." };
   }
-  const contactWhatsappInput =
-    typeof input.contactWhatsapp === "string"
-      ? input.contactWhatsapp.trim()
-      : "";
+  const contactWhatsappInput = getText("contactWhatsapp");
   const contactWhatsapp = contactWhatsappInput
     ? normalizeWhatsAppPhone(contactWhatsappInput)
     : null;
@@ -152,25 +208,22 @@ export async function createAgencyAction(input: {
     };
   }
 
-  const baseCurrency = input.baseCurrency ?? "USD";
+  const baseCurrency = getText("baseCurrency") || "USD";
   if (!["USD", "DOP", "EUR"].includes(baseCurrency)) {
     return { ok: false, error: "La moneda base no es válida." };
   }
-  const defaultLanguage = input.defaultLanguage ?? "es";
+  const defaultLanguage = getText("defaultLanguage") || "es";
   if (!["es", "en", "it"].includes(defaultLanguage)) {
     return { ok: false, error: "El idioma por defecto no es válido." };
   }
-  const timeZone =
-    typeof input.timeZone === "string" && input.timeZone.trim()
-      ? input.timeZone.trim()
-      : "America/Santo_Domingo";
+  const timeZone = getText("timeZone") || "America/Santo_Domingo";
   if (timeZone.length > 100 || !isValidTimeZone(timeZone)) {
     return { ok: false, error: "La zona horaria no es válida." };
   }
   const paymentMethodsInput =
-    input.enabledPaymentMethods === undefined
+    fields.enabledPaymentMethods === undefined
       ? ["tilopay"]
-      : input.enabledPaymentMethods;
+      : fields.enabledPaymentMethods;
   if (
     !Array.isArray(paymentMethodsInput) ||
     paymentMethodsInput.some(
@@ -182,20 +235,12 @@ export async function createAgencyAction(input: {
     return { ok: false, error: "La selección de pasarelas no es válida." };
   }
   const enabledPaymentMethods = [...new Set(paymentMethodsInput)];
-  const legalName = typeof input.legalName === "string" ? input.legalName.trim() : "";
-  const taxId = typeof input.taxId === "string" ? input.taxId.trim() : "";
-  const contactPerson =
-    typeof input.contactPerson === "string" ? input.contactPerson.trim() : "";
-  const settlementDetails =
-    typeof input.settlementDetails === "string"
-      ? input.settlementDetails.trim()
-      : "";
-  const plan =
-    typeof input.plan === "string" && input.plan.trim()
-      ? input.plan.trim()
-      : "standard";
-  const internalNotes =
-    typeof input.internalNotes === "string" ? input.internalNotes.trim() : "";
+  const legalName = getText("legalName");
+  const taxId = getText("taxId");
+  const contactPerson = getText("contactPerson");
+  const settlementDetails = getText("settlementDetails");
+  const plan = getText("plan") || "standard";
+  const internalNotes = getText("internalNotes");
   if (
     legalName.length > 160 ||
     taxId.length > 100 ||
@@ -209,39 +254,6 @@ export async function createAgencyAction(input: {
       error: "Uno o más datos adicionales superan el máximo permitido.",
     };
   }
-
-  let access;
-  try {
-    access = await getMatrixAdminAccess();
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : "No se pudo validar la sesión.",
-    };
-  }
-  if (access.status !== "authorized") {
-    return {
-      ok: false,
-      error:
-        access.status === "forbidden"
-          ? "No tienes permiso para crear agencias."
-          : "La sesión expiró. Inicia sesión nuevamente.",
-    };
-  }
-
-  let supabase;
-  try {
-    supabase = await createClient();
-  } catch (error) {
-    return {
-      ok: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "No se pudo preparar la sesión de Supabase.",
-    };
-  }
-
   const initials = name
     .split(/\s+/)
     .slice(0, 2)
@@ -249,12 +261,97 @@ export async function createAgencyAction(input: {
     .join("")
     .toUpperCase();
 
-  let slugQuery;
+  return {
+    ok: true,
+    data: {
+      name,
+      slug,
+      initials,
+      brand_color: color,
+      commission_rate: commissionRate,
+      active,
+      contact_email: contactEmail || null,
+      contact_whatsapp: contactWhatsapp,
+      base_currency: baseCurrency,
+      legal_name: legalName || null,
+      tax_id: taxId || null,
+      default_language: defaultLanguage,
+      timezone: timeZone,
+      contact_person: contactPerson || null,
+      enabled_payment_methods: enabledPaymentMethods,
+      settlement_details: settlementDetails || null,
+      plan,
+      internal_notes: internalNotes || null,
+    },
+  };
+}
+
+type AgencyAdminClientResult =
+  | { ok: true; client: Awaited<ReturnType<typeof createClient>> }
+  | { ok: false; error: string };
+
+async function getAgencyAdminClient(): Promise<AgencyAdminClientResult> {
+  let access;
   try {
-    slugQuery = await supabase
+    access = await getMatrixAdminAccess();
+  } catch (error) {
+    return {
+      ok: false as const,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo validar la sesión.",
+    };
+  }
+  if (access.status !== "authorized") {
+    return {
+      ok: false as const,
+      error:
+        access.status === "forbidden"
+          ? "No tienes permiso para gestionar agencias."
+          : "La sesión expiró. Inicia sesión nuevamente.",
+    };
+  }
+
+  try {
+    return { ok: true, client: await createClient() };
+  } catch (error) {
+    return {
+      ok: false as const,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo preparar la sesión de Supabase.",
+    };
+  }
+}
+
+async function loadUsedAgencySlugs(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  slug: string,
+  excludedAgencyId?: string,
+): Promise<{ ok: true; slugs: Set<string> } | { ok: false; error: string }> {
+  try {
+    let query = supabase
       .from("agencies")
       .select("slug")
       .ilike("slug", `${slug}%`);
+    if (excludedAgencyId) query = query.neq("id", excludedAgencyId);
+    const result = await query;
+    if (result.error) {
+      return {
+        ok: false,
+        error: `No se pudieron comprobar los slugs de agencias: ${result.error.message}`,
+      };
+    }
+    return {
+      ok: true,
+      slugs: new Set(
+        (result.data ?? [])
+          .map((row) => (typeof row.slug === "string" ? row.slug.toLowerCase() : ""))
+          .filter(Boolean),
+      ),
+    };
   } catch (error) {
     return {
       ok: false,
@@ -264,20 +361,48 @@ export async function createAgencyAction(input: {
           : "No se pudieron comprobar los slugs existentes.",
     };
   }
-  if (slugQuery.error) {
-    return {
-      ok: false,
-      error: `No se pudieron comprobar los slugs de agencias: ${slugQuery.error.message}`,
-    };
+}
+
+function agencyWriteError(
+  error: { code?: string; message: string },
+  verb: string,
+): string {
+  if (error.code === "42501") {
+    return `RLS no permite ${verb} esta agencia.`;
   }
-  const usedSlugs = new Set(
-    (slugQuery.data ?? [])
-      .map((row) => (typeof row.slug === "string" ? row.slug.toLowerCase() : ""))
-      .filter(Boolean),
-  );
+  if (error.code === "42703" || error.code === "PGRST204") {
+    return `Faltan columnas del registro de agencias. Verifica la migración existente supabase/agency-registration-columns.sql. Detalle: ${error.message}`;
+  }
+  return `No se pudo ${verb} la agencia: ${error.message}`;
+}
+
+function agencyActionData(row: AgencyDatabaseRecord): AgencyActionData {
+  return {
+    ...row,
+    commission_rate: Number(row.commission_rate),
+    enabled_payment_methods: Array.isArray(row.enabled_payment_methods)
+      ? row.enabled_payment_methods.filter(
+          (method): method is string => typeof method === "string",
+        )
+      : [],
+  };
+}
+
+export async function createAgencyAction(
+  input: AgencyFormInput,
+): Promise<CreateAgencyResult> {
+  const validation = validateAgencyInput(input);
+  if (!validation.ok) return validation;
+  const agency = validation.data;
+  const access = await getAgencyAdminClient();
+  if (!access.ok) return access;
+
+  const slugsResult = await loadUsedAgencySlugs(access.client, agency.slug);
+  if (!slugsResult.ok) return slugsResult;
+  const usedSlugs = slugsResult.slugs;
   let candidateSlug: string;
   try {
-    candidateSlug = getUniqueAgencySlug(slug, usedSlugs);
+    candidateSlug = getUniqueAgencySlug(agency.slug, usedSlugs);
   } catch (error) {
     return {
       ok: false,
@@ -291,29 +416,13 @@ export async function createAgencyAction(input: {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     let result;
     try {
-      result = await supabase
+      result = await access.client
         .from("agencies")
         .insert({
-          name,
+          ...agency,
           slug: candidateSlug,
-          initials,
-          brand_color: color,
-          commission_rate: commissionRate,
-          active,
-          contact_email: contactEmail || null,
-          contact_whatsapp: contactWhatsapp,
-          base_currency: baseCurrency,
-          legal_name: legalName || null,
-          tax_id: taxId || null,
-          default_language: defaultLanguage,
-          timezone: timeZone,
-          contact_person: contactPerson || null,
-          enabled_payment_methods: enabledPaymentMethods,
-          settlement_details: settlementDetails || null,
-          plan,
-          internal_notes: internalNotes || null,
         })
-        .select("id, name, slug, initials, brand_color, commission_rate, active")
+        .select(agencySelectColumns)
         .single();
     } catch (error) {
       return {
@@ -326,19 +435,17 @@ export async function createAgencyAction(input: {
     }
 
     if (!result.error) {
+      revalidatePath("/");
       return {
         ok: true,
-        data: {
-          ...result.data,
-          commission_rate: Number(result.data.commission_rate),
-        },
+        data: agencyActionData(result.data as AgencyDatabaseRecord),
       };
     }
 
     if (isSlugUniqueConflict(result.error)) {
       usedSlugs.add(candidateSlug.toLowerCase());
       try {
-        candidateSlug = getUniqueAgencySlug(slug, usedSlugs);
+        candidateSlug = getUniqueAgencySlug(agency.slug, usedSlugs);
       } catch (error) {
         return {
           ok: false,
@@ -351,13 +458,9 @@ export async function createAgencyAction(input: {
       continue;
     }
 
-    const schemaError =
-      result.error.code === "42703" || result.error.code === "PGRST204";
     return {
       ok: false,
-      error: schemaError
-        ? `Faltan columnas del registro de agencias. Aplica supabase/agency-registration-columns.sql. Detalle: ${result.error.message}`
-        : `RLS o el esquema no permiten crear agencias: ${result.error.message}`,
+      error: agencyWriteError(result.error, "crear"),
     };
   }
 
@@ -366,4 +469,143 @@ export async function createAgencyAction(input: {
     error:
       "No se pudo reservar un slug único tras varios intentos. Inténtalo nuevamente.",
   };
+}
+
+export async function updateAgencyAction(
+  input: AgencyFormInput & { id: string },
+): Promise<UpdateAgencyResult> {
+  const id = typeof input?.id === "string" ? input.id.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return { ok: false, error: "El identificador de la agencia no es válido." };
+  }
+  const validation = validateAgencyInput(input);
+  if (!validation.ok) return validation;
+  const agency = validation.data;
+  const access = await getAgencyAdminClient();
+  if (!access.ok) return access;
+
+  const slugsResult = await loadUsedAgencySlugs(
+    access.client,
+    agency.slug,
+    id,
+  );
+  if (!slugsResult.ok) return slugsResult;
+  const usedSlugs = slugsResult.slugs;
+  let candidateSlug: string;
+  try {
+    candidateSlug = getUniqueAgencySlug(agency.slug, usedSlugs);
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo generar un slug único para la agencia.",
+    };
+  }
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    let result;
+    try {
+      result = await access.client
+        .from("agencies")
+        .update({ ...agency, slug: candidateSlug })
+        .eq("id", id)
+        .select(agencySelectColumns)
+        .maybeSingle();
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "No se pudo actualizar la agencia.",
+      };
+    }
+
+    if (result.error) {
+      if (isSlugUniqueConflict(result.error)) {
+        usedSlugs.add(candidateSlug.toLowerCase());
+        try {
+          candidateSlug = getUniqueAgencySlug(agency.slug, usedSlugs);
+        } catch (error) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? error.message
+                : "No se pudo generar un slug único para la agencia.",
+          };
+        }
+        continue;
+      }
+      return {
+        ok: false,
+        error: agencyWriteError(result.error, "actualizar"),
+      };
+    }
+    if (!result.data) {
+      return {
+        ok: false,
+        error:
+          "No se encontró la agencia o RLS no permite actualizarla.",
+      };
+    }
+
+    revalidatePath("/");
+    return {
+      ok: true,
+      data: agencyActionData(result.data as AgencyDatabaseRecord),
+    };
+  }
+
+  return {
+    ok: false,
+    error: "No se pudo reservar un slug único tras varios intentos.",
+  };
+}
+
+export async function deleteOrArchiveAgencyAction(
+  agencyId: string,
+): Promise<DeleteOrArchiveAgencyResult> {
+  const id = typeof agencyId === "string" ? agencyId.trim() : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return { ok: false, error: "El identificador de la agencia no es válido." };
+  }
+  const access = await getAgencyAdminClient();
+  if (!access.ok) return access;
+
+  let result;
+  try {
+    result = await access.client
+      .from("agencies")
+      .update({ active: false })
+      .eq("id", id)
+      .select("id, active")
+      .maybeSingle();
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "No se pudo desactivar la agencia.",
+    };
+  }
+  if (result.error) {
+    return {
+      ok: false,
+      error: agencyWriteError(result.error, "desactivar"),
+    };
+  }
+  if (!result.data) {
+    return {
+      ok: false,
+      error:
+        "No se encontró la agencia o RLS no permite desactivarla.",
+    };
+  }
+
+  revalidatePath("/");
+  return { ok: true, id: result.data.id, active: false };
 }

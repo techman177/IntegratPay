@@ -54,6 +54,18 @@ export type Agency = {
   active: boolean;
   commission: number;
   volume: number;
+  contactEmail?: string | null;
+  contactWhatsapp?: string | null;
+  baseCurrency?: PaymentCurrency;
+  legalName?: string | null;
+  taxId?: string | null;
+  defaultLanguage?: "es" | "en" | "it";
+  timeZone?: string;
+  contactPerson?: string | null;
+  enabledPaymentMethods?: string[];
+  settlementDetails?: string | null;
+  plan?: string;
+  internalNotes?: string | null;
   payments: {
     tilopay: boolean;
     wetravel: boolean;
